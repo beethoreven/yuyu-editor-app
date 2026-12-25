@@ -7,9 +7,12 @@
     "node": ">=26.15.1"
   },
   "dependencies": {
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
     "mediabunny": "1.66.8"
   },
   "devDependencies": {
+    "@capacitor/cli": "9.2.1",
     "electron": "45.8.2",
     "typescript": "7.1.2",
     "vite": "8.4.6",

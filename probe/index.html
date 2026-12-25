@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>影片相容性檢查</title>
+<style>
+  body { margin: 0; padding: max(24px, env(safe-area-inset-top)) 20px 40px; background: #15161a; color: #eee; font: 17px/1.6 system-ui; }
+  label, button { display: block; width: 100%; box-sizing: border-box; padding: 16px; margin: 12px 0; border: 0; border-radius: 14px; background: #ffb86b; color: #1b1300; font: 600 18px system-ui; text-align: center; }
+  button { background: #2c2f38; color: #eee; }
+  input { display: none; }
+  pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+</style>
+<h1>影片相容性檢查</h1>
+<p>選幾支用手機拍的影片。影片只在這支手機上處理，不會上傳。</p>
+<label>選影片並開始<input id="files" type="file" accept="video/*" multiple></label>
+<button id="copy">複製結果</button>
+<p id="status">還沒開始</p>
+<pre id="log"></pre>
+<script type="module" src="./main.ts"></script>
+</html>
