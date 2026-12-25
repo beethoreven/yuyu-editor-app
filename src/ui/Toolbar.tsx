@@ -1,5 +1,5 @@
 import {
-  Brush, Crosshair, Diamond, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
+  Brush, Crosshair, Diamond, ImageUp, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
   ArrowLeftToLine, ArrowRightToLine, Captions, CopyPlus, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Music2, Palette, PauseCircle, Ratio,
   Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2,
 } from 'lucide-react';
@@ -55,7 +55,7 @@ export function toolsFor(e: Editor): Tool[] {
       split,
       { name: '刪左側', icon: ArrowLeftToLine, run: act.trimLeft, primary: true },
       { name: '刪右側', icon: ArrowRightToLine, run: act.trimRight, primary: true },
-      ...LOOK, beauty, cut, { name: '跟著人', icon: PersonStanding, run: (x: Editor) => void act.keepInFrame(x) }, ...(video ? [speed] : []), ...(video && media.hasAudio ? [volume] : []),
+      ...LOOK, beauty, cut, { name: '跟著人', icon: PersonStanding, run: (x: Editor) => void act.keepInFrame(x) }, ...(video ? [{ name: '修復畫質', icon: ImageUp, ...open('enhance') }, speed] : []), ...(video && media.hasAudio ? [volume] : []),
       ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
       ...SHAPE, keys, copy, remove,
     ];

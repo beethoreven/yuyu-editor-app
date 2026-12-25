@@ -10,6 +10,7 @@ import { STICKER_SIZE } from '../engine/stickers';
 import { FILTERS } from '../engine/looks';
 import { canvasSize } from '../core/scene';
 import { NATURAL } from '../core/face';
+import { enhance } from '../engine/enhance';
 import { findFaces } from '../engine/faces';
 import { follow, keepPerson, makeMatte } from '../engine/vision';
 import { describeMedia, readAll } from '../engine/source';
@@ -377,3 +378,28 @@ export const pickCover = guard(async (e) => {
   e.edit((p) => ({ ...p, media: { ...p.media, [media.id]: media }, cover: { type: 'image', mediaId: media.id } }));
   e.say('封面換好了，回到「我的影片」就看得到');
 });
+
+/** 修復後存成新的素材，片段改用它；原本的影片不動，復原就會換回來。 */
+export function restore(e: Editor): Promise<void> {
+  const clip = e.clip!;
+  const { media, from, to } = span(e, clip);
+  return e.work('正在修復畫質', async (progress, signal) => {
+    const blob = await enhance(e.pool, media, from, to, progress, signal);
+    signal.throwIfAborted();
+    const file = `修復-${newId().slice(0, 8)}.mp4`;
+    const location = await e.platform.store(e.id, file, blob);
+    const bytes = await e.platform.open(e.id, location);
+    let made: Media;
+    try { made = await describeMedia(bytes, `${media.name}（修復）`.replace(/(\.[^.（]+)（修復）$/, '（修復）$1'), location); } finally { bytes.close?.(); }
+    const move = (c: Clip): Clip => (c.id !== clip.id ? c : {
+      ...c, mediaId: made.id, in: Math.max(0, c.in - (c.freezeAt === undefined ? from : 0)), out: Math.min(c.freezeAt === undefined ? made.duration : Infinity, c.out - (c.freezeAt === undefined ? from : 0)),
+      freezeAt: c.freezeAt === undefined ? undefined : c.freezeAt - from,
+      // 去背和找臉的結果是對應原本的時間，換了素材就對不上。
+      cutout: undefined, beauty: undefined,
+    });
+    e.edit((p) => ({
+      ...p, media: { ...p.media, [made.id]: made }, clips: p.clips.map(move), items: p.items.map((i) => ('clip' in i ? { ...i, clip: move(i.clip) } : i)),
+    }));
+    e.say(clip.cutout || clip.beauty ? '修復完成，去背和美顏要重新做一次' : '修復完成', { label: '換回原本的', run: () => e.history.undo() });
+  });
+}

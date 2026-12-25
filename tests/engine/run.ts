@@ -10,6 +10,7 @@ import { Renderer, TRANSITIONS } from '../../src/engine/renderer';
 import { describeMedia } from '../../src/engine/source';
 import { Stage } from '../../src/engine/stage';
 import { PLAIN } from '../../src/core/face';
+import { enhance } from '../../src/engine/enhance';
 import { findFaces } from '../../src/engine/faces';
 import { follow, keepPerson, makeMatte } from '../../src/engine/vision';
 
@@ -163,6 +164,23 @@ const steps: Record<string, (arg?: string) => Promise<unknown>> = {
     const kept = await keepPerson(pool, media, base.clips[0], 9 / 16, () => host.alive(), new AbortController().signal);
     const path = await follow(pool, media, base.clips[0], { x: 0.27, y: 0.4 }, 0, 3.5 * SECOND, () => host.alive(), new AbortController().signal);
     return { seconds, KB: blob.size / 1000, points, kept: kept && { scale: kept.scale, x: kept.keyframes.map((k) => [k.time / SECOND, Number(k.values.x!.toFixed(2))]) }, track: { count: path.length, moved: path.at(-1)!.x - path[0].x, expected: (580 * 3.5) / 4 / 1280, y: path.at(-1)!.y - path[0].y } };
+  },
+  /** 修復畫質：大小、長度、聲音和整體顏色都要對。 */
+  async enhance() {
+    const base = await build('noisy.mp4');
+    const media = Object.values(base.media)[0];
+    const start = performance.now();
+    const blob = await enhance(pool, media, SECOND, 1.4 * SECOND, () => host.alive(), new AbortController().signal);
+    const ms = performance.now() - start;
+    const bytes = { size: blob.size, read: async (a: number, b: number) => new Uint8Array(await blob.slice(a, b).arrayBuffer()) };
+    const made = await describeMedia(bytes, 'x.mp4', 'x.mp4');
+    const [before, after] = [new Stage(new OffscreenCanvas(960, 540), pool, true), new Stage(new OffscreenCanvas(960, 540), new MediaPool(async () => bytes), true)];
+    await before.render(base, 1.2 * SECOND);
+    await after.render({ ...newProject('x'), media: { [made.id]: made }, clips: [newClip(made)] }, 0.2 * SECOND);
+    const at = [0.08, 0.25, 0.42, 0.58].map((x) => [pixel(before.renderer, x, 0.75), pixel(after.renderer, x, 0.75)]);
+    before.dispose(); after.dispose();
+    await host.save('enhanced.mp4', await blob.arrayBuffer());
+    return { ms, made: [made.width, made.height, made.duration, made.hasAudio], at };
   },
   /** 440Hz 的聲音加速兩倍：保持音調要還是 440，不保持就變 880；分段計算的接縫不能有爆音。 */
   async sound() {

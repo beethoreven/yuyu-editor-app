@@ -13,7 +13,7 @@ export interface Stroke { color: string; width: number; points: { x: number; y: 
 export type Selection = { type: 'clip' | 'item' | 'transition'; id: string } | undefined;
 export type DialogName = 'export' | 'recognize' | 'silence' | undefined;
 export type PanelName =
-  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | 'doodle' | 'cover' | undefined;
+  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | 'doodle' | 'cover' | 'enhance' | undefined;
 
 /** 一個開著的專案：內容、復原紀錄、選取、播放器和自動儲存。 */
 export class Editor {

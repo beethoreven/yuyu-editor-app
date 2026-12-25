@@ -224,3 +224,15 @@ export function CoverPanel() {
     </>
   );
 }
+
+export function EnhancePanel() {
+  const e = useEditor();
+  const seconds = e.clip ? (e.clip.out - e.clip.in) / SECOND : 0;
+  return (
+    <>
+      <p className="note">去掉雜訊、讓畫面清楚一點，適合比較舊或在暗處拍的影片。這很花時間，每秒的影片可能要 10 秒到 1 分鐘，看電腦的顯示卡。</p>
+      <p className="note">這一段有 {seconds.toFixed(1)} 秒，建議先剪短再修復。處理時可以繼續做別的，也可以隨時取消。</p>
+      <div className="row"><button className="button primary" disabled={!!e.job} onClick={() => void act.restore(e)}>{e.job ? '處理中' : '開始修復'}</button></div>
+    </>
+  );
+}
