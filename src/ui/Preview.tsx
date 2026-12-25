@@ -37,7 +37,8 @@ export function Preview({ full }: { full: boolean }) {
     <section className="preview" ref={area} onPointerDown={(x) => { if (x.target === x.currentTarget) e.select(undefined); }}>
       <div className="screen" style={{ width, height, visibility: empty ? 'hidden' : 'visible' }}>
         <canvas ref={canvas} onPointerDown={(x) => pickAt(e, x, width, height)} />
-        {!full && <Handles width={width} height={height} />}
+        {!full && e.panel !== 'doodle' && <Handles width={width} height={height} />}
+        {!full && e.panel === 'doodle' && <Paper width={width} height={height} />}
       </div>
       {empty && (
         <button className="start" onClick={() => void act.addClips(e)}><ImagePlus size={38} strokeWidth={1.6} /><b>加入影片或照片</b><span>{e.platform.dropped ? '也可以直接把檔案拖進來' : '可以一次選很多個'}</span></button>
@@ -57,6 +58,26 @@ async function relink(e: Editor, id: string) {
     e.player?.stage.broken.delete(id);
     e.edit((p) => ({ ...p, media: { ...p.media, [id]: { ...old, name: file.name, location: file.location } } }));
   } catch (error) { e.fail(error); }
+}
+
+/** 塗鴉用的透明畫紙。 */
+function Paper({ width, height }: { width: number; height: number }) {
+  const e = useEditor();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { strokes, color, width: thick } = e.doodle;
+  useEffect(() => {
+    const el = canvas.current!;
+    [el.width, el.height] = [Math.round(width * devicePixelRatio), Math.round(height * devicePixelRatio)];
+    act.drawStrokes(el.getContext('2d')!, strokes, el.width, el.height);
+  }, [strokes, width, height]);
+  const point = (x: PointerEvent<HTMLCanvasElement>) => { const r = x.currentTarget.getBoundingClientRect(); return { x: (x.clientX - r.left) / r.width, y: (x.clientY - r.top) / r.height }; };
+  return (
+    <canvas
+      ref={canvas} className="paper" aria-label="塗鴉區"
+      onPointerDown={(x) => { e.player?.pause(); x.currentTarget.setPointerCapture(x.pointerId); e.setDoodle({ strokes: [...strokes, { color, width: thick, points: [point(x)] }] }); }}
+      onPointerMove={(x) => { if (!x.currentTarget.hasPointerCapture(x.pointerId)) return; const last = strokes.at(-1)!; e.setDoodle({ strokes: [...strokes.slice(0, -1), { ...last, points: [...last.points, point(x)] }] }); }}
+    />
+  );
 }
 
 interface Box { id: string; type: 'clip' | 'item'; transform: Transform; width: number; height: number }

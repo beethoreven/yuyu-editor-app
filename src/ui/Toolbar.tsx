@@ -1,5 +1,5 @@
 import {
-  Crosshair, Diamond, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
+  Brush, Crosshair, Diamond, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
   ArrowLeftToLine, ArrowRightToLine, Captions, CopyPlus, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Music2, Palette, PauseCircle, Ratio,
   Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2,
 } from 'lucide-react';
@@ -21,7 +21,8 @@ const EVERYTHING: Tool[] = [
   { name: '主題', icon: SwatchBook, ...open('themes') },
   { name: '錄旁白', icon: Mic, ...open('record') },
   { name: '剪掉安靜', icon: VolumeOff, run: (e) => e.openDialog('silence') },
-  { name: '設為封面', icon: Image, run: (e) => { const time = e.player?.time ?? 0; e.edit((p) => ({ ...p, cover: { type: 'frame', time } })); e.say('這一格會當作封面'); } },
+  { name: '畫筆', icon: Brush, ...open('doodle') },
+  { name: '封面', icon: Image, ...open('cover') },
 ];
 const split: Tool = { name: '分割', icon: Scissors, run: act.split, primary: true };
 const copy: Tool = { name: '複製', icon: CopyPlus, run: act.duplicate };

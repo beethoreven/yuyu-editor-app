@@ -105,6 +105,15 @@ function useShortcuts(e: Editor, full: boolean, leaveFull: () => void) {
 }
 
 async function saveCover(e: Editor) {
+  const { cover } = e.project;
+  if (cover?.type === 'image') {
+    const image = await e.pool.image(e.project.media[cover.mediaId]);
+    const k = Math.min(1, 480 / Math.max(image.width, image.height));
+    const small = new OffscreenCanvas(Math.round(image.width * k), Math.round(image.height * k));
+    small.getContext('2d')!.drawImage(image, 0, 0, small.width, small.height);
+    await e.platform.store(e.id, 'cover.jpg', await small.convertToBlob({ type: 'image/jpeg', quality: 0.82 }));
+    return;
+  }
   const canvas = e.player?.stage.renderer.canvas;
   if (!canvas || !e.project.clips.length) return;
   await e.player!.stage.render(e.project, e.project.cover?.type === 'frame' ? e.project.cover.time : Math.min(SECOND, totalDuration(e.project) / 2));

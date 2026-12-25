@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, ImagePlus, Mic, Play, Plus, Square } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ImagePlus, Undo2, Mic, Play, Plus, Square } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { FONTS, SOUNDS, STICKERS } from '../assets/catalog';
 import { BEAUTY, type BeautyKey, NATURAL, PLAIN } from '../core/face';
@@ -194,6 +194,33 @@ export function BeautyPanel({ compare }: { compare: ReactNode }) {
         <Slider key={k} label={BEAUTY[k].name} value={b[k]} min={BEAUTY[k].both ? -1 : 0} max={1} neutral={0} onChange={(v) => set({ [k]: v }, `beauty-${k}`)} onDone={e.settle} />
       ))}
       <div className="row">{compare}<button className="button small" onClick={() => set(PLAIN)}>全部重設</button><button className="button small" onClick={() => e.editClip({ beauty: undefined })}>取消美顏</button></div>
+    </>
+  );
+}
+
+export function DoodlePanel() {
+  const e = useEditor();
+  const { color, width, strokes } = e.doodle;
+  return (
+    <>
+      <p className="note">直接在影片上畫。畫好按「放上去」，之後可以移動、縮放，也能改出現的時間。</p>
+      <Colors label="畫筆顏色" value={color} onChange={(c) => e.setDoodle({ color: c })} />
+      <Slider label="粗細" value={width} min={0.004} max={0.06} step={0.001} neutral={0.015} show={(v) => String(Math.round(v * 1000))} onChange={(v) => e.setDoodle({ width: v })} onDone={() => {}} />
+      <div className="row"><button className="button small" disabled={!strokes.length} onClick={() => e.setDoodle({ strokes: strokes.slice(0, -1) })}><Undo2 size={16} />擦掉上一筆</button><button className="button small primary" disabled={!strokes.length} onClick={() => void act.finishDoodle(e)}>放上去</button></div>
+    </>
+  );
+}
+export function CoverPanel() {
+  const e = useEditor();
+  const { cover } = e.project;
+  return (
+    <>
+      <p className="note">封面會顯示在「我的影片」。想在封面加字，先用「文字」把字放在那一格。</p>
+      <div className="row">
+        <button className="button primary" onClick={() => { const time = e.player?.time ?? 0; e.edit((p) => ({ ...p, cover: { type: 'frame', time } })); e.say('這一格會當作封面'); }}>用現在這一格</button>
+        <button className="button" onClick={() => void act.pickCover(e)}><ImagePlus size={18} />選圖片</button>
+      </div>
+      <p className="note">{cover ? (cover.type === 'frame' ? `目前是 ${clock(cover.time, true)} 的畫面` : `目前是圖片「${e.project.media[cover.mediaId]?.name}」`) : '目前用影片開頭的畫面'}</p>
     </>
   );
 }

@@ -6,6 +6,7 @@ import { formatSrt, parseSrt } from '../core/srt';
 import { thin } from '../core/track';
 import { deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, removeClip, slotAt, splitAt, totalDuration } from '../core/timeline';
 import { addFont } from '../engine/fonts';
+import { STICKER_SIZE } from '../engine/stickers';
 import { FILTERS } from '../engine/looks';
 import { canvasSize } from '../core/scene';
 import { NATURAL } from '../core/face';
@@ -13,7 +14,7 @@ import { findFaces } from '../engine/faces';
 import { follow, keepPerson, makeMatte } from '../engine/vision';
 import { describeMedia, readAll } from '../engine/source';
 import type { Picked } from '../platform/platform';
-import type { Editor, PanelName } from './store';
+import type { Editor, PanelName, Stroke } from './store';
 
 const now = (e: Editor): Micros => e.player?.time ?? 0;
 
@@ -334,3 +335,45 @@ export function beautify(e: Editor): Promise<void> {
     e.say('可以調整了');
   });
 }
+
+export function drawStrokes(pen: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, strokes: Stroke[], width: number, height: number, dx = 0, dy = 0): void {
+  pen.lineCap = pen.lineJoin = 'round';
+  for (const s of strokes) {
+    pen.strokeStyle = s.color;
+    pen.lineWidth = s.width * Math.min(width, height);
+    pen.beginPath();
+    const at = (i: number) => [s.points[i].x * width - dx, s.points[i].y * height - dy] as const;
+    pen.moveTo(...at(0));
+    // 以每兩點的中點相接，線條才會圓順。只點一下時畫成一個點。
+    for (let i = 1; i < s.points.length - 1; i++) { const [a, b] = [at(i), at(i + 1)]; pen.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); }
+    pen.lineTo(...at(s.points.length - 1));
+    pen.stroke();
+  }
+}
+/** 塗鴉存成透明圖片，當成貼紙放在原本畫的位置。 */
+export const finishDoodle = guard(async (e) => {
+  const { strokes } = e.doodle;
+  e.setDoodle({ strokes: [] });
+  if (!strokes.length) { e.show(undefined); return; }
+  const { width, height } = canvasSize(e.project, 1080);
+  const pad = Math.max(...strokes.map((s) => s.width)) * Math.min(width, height);
+  const [xs, ys] = [strokes.flatMap((s) => s.points.map((p) => p.x * width)), strokes.flatMap((s) => s.points.map((p) => p.y * height))];
+  const [left, top] = [Math.floor(Math.min(...xs) - pad), Math.floor(Math.min(...ys) - pad)];
+  const [w, h] = [Math.ceil(Math.max(...xs) + pad) - left, Math.ceil(Math.max(...ys) + pad) - top];
+  const canvas = new OffscreenCanvas(w, h);
+  drawStrokes(canvas.getContext('2d')!, strokes, width, height, left, top);
+  const name = `塗鴉-${newId().slice(0, 8)}.png`;
+  const blob = await canvas.convertToBlob({ type: 'image/png' });
+  const location = await e.platform.store(e.id, name, blob);
+  const media: Media = { id: newId(), kind: 'image', name, location, size: blob.size, duration: 0, width: w, height: h, hasAudio: false };
+  const transform = { ...defaultTransform(), x: (left + w / 2) / width, y: (top + h / 2) / height, scale: Math.max(w, h) / (STICKER_SIZE * Math.min(width, height)) };
+  const item: Item = { id: newId(), type: 'sticker', assetId: `media:${media.id}`, start: placeAt(e, 3 * SECOND), duration: 3 * SECOND, transform, keyframes: [] };
+  e.edit((p) => ({ ...p, media: { ...p.media, [media.id]: media }, items: [...p.items, item] }));
+  e.select({ type: 'item', id: item.id });
+});
+export const pickCover = guard(async (e) => {
+  const [media] = await describe(e, await e.platform.pick('image', false));
+  if (!media) return;
+  e.edit((p) => ({ ...p, media: { ...p.media, [media.id]: media }, cover: { type: 'image', mediaId: media.id } }));
+  e.say('封面換好了，回到「我的影片」就看得到');
+});

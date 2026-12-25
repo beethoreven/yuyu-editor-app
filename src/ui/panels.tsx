@@ -8,13 +8,13 @@ import { TRANSITIONS } from '../engine/renderer';
 import * as act from './actions';
 import { Chips, Colors, Slider, Toggle, clock } from './controls';
 import { FilterThumbs } from './FilterThumbs';
-import { BeautyPanel, CutoutPanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
+import { BeautyPanel, CoverPanel, CutoutPanel, DoodlePanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
 import { type PanelName, useEditor, useTime } from './store';
 import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
   more: '更多', speed: '速度', volume: '音量', filter: '濾鏡', adjust: '調色', animate: '動畫', transition: '轉場', text: '文字',
-  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏',
+  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面',
 };
 
 export function Panel() {
@@ -337,5 +337,5 @@ function LayerPanel() {
 
 const BODIES: Record<NonNullable<PanelName>, () => ReactNode> = {
   more: More, speed: Speed, volume: Volume, filter: Filter, adjust: Adjusting, animate: Animate, transition: Transition, text: TextPanel,
-  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify,
+  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel,
 };
