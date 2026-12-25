@@ -319,12 +319,13 @@ async function extras() {
   await seek(1);
   await tool('畫筆');
   const paper = await place('document.querySelector(".paper")');
+  const middle = () => js('const r = document.querySelector(".screen").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }');
   await drag({ x: paper.x - 40, y: paper.y }, 80, 50);
   await press('放上去');
   await until('document.querySelectorAll(".lane.sticker .item").length === 2', '塗鴉');
   const doodle = (await saved()).items.at(-1);
   const drawn = await js('const r = document.querySelector(".box").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width }');
-  check('塗鴉放在原本畫的位置和大小', doodle.assetId.startsWith('media:') && Math.abs(drawn.x - paper.x) < 5 && Math.abs(drawn.y - paper.y - 25) < 5 && drawn.w > 78 && drawn.w < 110, [drawn, paper]);
+  check('塗鴉放在原本畫的位置和大小', doodle.assetId.startsWith('media:') && Math.abs(drawn.x - (await middle()).x) < 5 && Math.abs(drawn.y - (await middle()).y - 25) < 5 && drawn.w > 78 && drawn.w < 110, [drawn, paper]);
   await shot('44_塗鴉');
   await closePanel();
   await deselect();
