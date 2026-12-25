@@ -26,5 +26,59 @@
     "typescript": "7.1.2",
     "vite": "8.4.6",
     "vitest": "5.1.2"
+  },
+  "productName": "yuyu-editor",
+  "main": "electron/main.mjs",
+  "description": "羽瑜影音：在本機執行的影片編輯工具",
+  "author": "Arthur Shen",
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "mac": "vite build && electron-builder --mac --x64 --arm64",
+    "apk": "android/build_app.sh"
+  },
+  "build": {
+    "appId": "com.beethoreven.yuyueditor",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/app/**",
+      "electron/main.mjs",
+      "electron/files.mjs",
+      "electron/preload.cjs",
+      "!node_modules/**"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "artifactName": "yuyu-editor-${version}-mac-${arch}.${ext}",
+      "electronLanguages": [
+        "zh_TW",
+        "en"
+      ],
+      "extendInfo": {
+        "LSHasLocalizedDisplayName": true,
+        "NSMicrophoneUsageDescription": "錄旁白時會用到麥克風，聲音只存在這台電腦。"
+      },
+      "extraResources": [
+        {
+          "from": "build/zh_TW.lproj",
+          "to": "zh_TW.lproj"
+        }
+      ],
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "title": "yuyu-editor ${version}"
+    },
+    "publish": null
   }
 }

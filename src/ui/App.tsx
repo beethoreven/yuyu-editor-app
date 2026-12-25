@@ -31,6 +31,22 @@ export function App({ platform }: { platform: Platform }) {
     return () => document.removeEventListener('visibilitychange', hidden);
   }, [editor]);
 
+  // Android 的返回鍵：先收對話框、面板、選取，再回到列表。回傳 false 代表已經在最外層。
+  useEffect(() => {
+    const back = () => {
+      const dialog = document.querySelector('dialog[open]');
+      if (dialog) { dialog.dispatchEvent(new Event('cancel', { cancelable: true })); return true; }
+      if (!editor) return false;
+      const full = document.querySelector<HTMLButtonElement>('.leave-full');
+      if (full) full.click();
+      else if (editor.panel) editor.show(undefined);
+      else if (editor.selection) editor.select(undefined);
+      else document.querySelector<HTMLButtonElement>('.top .icon')?.click();
+      return true;
+    };
+    Object.assign(window, { yuyuEditorBack: back });
+  }, [editor]);
+
   return editor
     ? <EditorScreen key={editor.id} editor={editor} onClose={() => void close()} />
     : <Home platform={platform} onOpen={open} error={error} onError={setError} />;

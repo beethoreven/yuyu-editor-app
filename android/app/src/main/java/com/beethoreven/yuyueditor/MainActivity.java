@@ -1,14 +1,23 @@
 package com.beethoreven.yuyueditor;
 
 import android.os.Bundle;
-import androidx.activity.EdgeToEdge;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(FilesPlugin.class);
         super.onCreate(savedInstanceState);
-        EdgeToEdge.enable(this);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                // 先讓介面收起面板或回到列表；已經在最外層才退到背景。
+                bridge.getWebView().evaluateJavascript("window.yuyuEditorBack ? window.yuyuEditorBack() : false", (handled) -> {
+                    if (!"true".equals(handled)) moveTaskToBack(true);
+                });
+            }
+        });
     }
 }
