@@ -7,10 +7,13 @@ import { Renderer } from './renderer';
 /** 取得某一刻需要的畫面並畫出來。 */
 export class Stage {
   readonly renderer: Renderer;
-  private readers = new Map<string, { reader: FrameReader; media: string; used: number }>();
+  private readers = new Map<string, { reader: FrameReader; location: string; used: number }>();
   private tick = 0;
   /** 打不開的素材，介面用來提示使用者重新指定位置。 */
   readonly broken = new Map<string, unknown>();
+
+  /** 打不開的素材有增減時呼叫。 */
+  onBroken: () => void = () => {};
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas, private pool: MediaPool, private strict = false) {
     this.renderer = new Renderer(canvas);
@@ -35,20 +38,22 @@ export class Stage {
     const media: Media | undefined = p.media[l.clip.mediaId];
     if (!media) return undefined;
     let entry = this.readers.get(l.key);
-    if (!entry || entry.media !== media.id) {
+    if (!entry || entry.location !== media.location) {
       entry?.reader.close();
-      entry = { reader: new FrameReader(this.pool, media), media: media.id, used: 0 };
+      entry = { reader: new FrameReader(this.pool, media), location: media.location, used: 0 };
       this.readers.set(l.key, entry);
     }
     entry.used = this.tick;
     try {
       const picture = await entry.reader.at(l.source, l.direction);
-      this.broken.delete(media.id);
+      if (this.broken.delete(media.id)) this.onBroken();
       return picture;
     } catch (e) {
       // 輸出時寧可停下來，也不要做出一支缺畫面的影片。
       if (this.strict) throw e;
+      const known = this.broken.has(media.id);
       this.broken.set(media.id, e);
+      if (!known) this.onBroken();
       return undefined;
     }
   }

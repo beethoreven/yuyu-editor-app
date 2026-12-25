@@ -19,7 +19,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         versionCode versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
         versionName appVersion
-        manifestPlaceholders.appLabel = "yuyu-editor"
+        manifestPlaceholders.appLabel = "羽瑜影音"
         if (project.hasProperty('probe')) {
             applicationIdSuffix ".probe"
             manifestPlaceholders.appLabel = "影片相容性檢查"

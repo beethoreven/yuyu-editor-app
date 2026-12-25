@@ -11,7 +11,7 @@ const upgrades: Record<number, (raw: Raw) => Raw> = {};
 export function parseProject(text: string, steps = upgrades, target: number = VERSION): Project {
   let raw: Raw;
   try { raw = JSON.parse(text); } catch { throw new ProjectFileError('damaged', '專案檔不完整，讀不出來'); }
-  if (raw?.format !== FORMAT || !Number.isInteger(raw.version)) throw new ProjectFileError('damaged', '這不是 yuyu-editor 的專案檔');
+  if (raw?.format !== FORMAT || !Number.isInteger(raw.version)) throw new ProjectFileError('damaged', '這不是羽瑜影音的專案檔');
   if (raw.version > target) throw new ProjectFileError('newer', '這個專案是用比較新的版本做的，請先更新 App');
   while (raw.version < target) {
     const step = steps[raw.version];

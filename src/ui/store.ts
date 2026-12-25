@@ -1,0 +1,126 @@
+import { createContext, useContext, useSyncExternalStore } from 'react';
+import { Autosaver } from '../core/autosave';
+import { History } from '../core/history';
+import type { Clip, Item, Media, Project } from '../core/model';
+import { updateClip } from '../core/timeline';
+import { MediaPool } from '../engine/frames';
+import { Player } from '../engine/player';
+import type { Platform } from '../platform/platform';
+import { Thumbs } from './thumbs';
+
+export type Selection = { type: 'clip' | 'item' | 'transition'; id: string } | undefined;
+export type PanelName =
+  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | undefined;
+
+/** 一個開著的專案：內容、復原紀錄、選取、播放器和自動儲存。 */
+export class Editor {
+  readonly history: History<Project>;
+  readonly pool: MediaPool;
+  readonly thumbs: Thumbs;
+  private saver: Autosaver;
+  player: Player | undefined;
+  selection: Selection;
+  panel: PanelName;
+  message: { text: string; action?: { label: string; run(): void } } | undefined;
+  private version = 0;
+  private listeners = new Set<() => void>();
+  private messageTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(readonly id: string, project: Project, readonly platform: Platform) {
+    this.history = new History(project);
+    this.pool = new MediaPool((m: Media) => platform.open(id, m.location));
+    this.thumbs = new Thumbs(this.pool, () => this.emit());
+    this.saver = new Autosaver(platform.folder(id), (e) => this.say(`沒有存成功：${(e as Error).message}`));
+    this.history.subscribe(() => {
+      const p = this.history.current;
+      this.player?.setProject(p);
+      this.saver.schedule(p);
+      if (this.selection && !this.find(this.selection)) this.select(undefined);
+      this.emit();
+    });
+  }
+
+  get project(): Project { return this.history.current; }
+
+  attach(canvas: HTMLCanvasElement): () => void {
+    const player = new Player(canvas, this.pool, this.project, this.fail);
+    this.player = player;
+    player.stage.onBroken = () => this.emit();
+    this.emit();
+    return () => { player.dispose(); if (this.player === player) this.player = undefined; };
+  }
+
+  /** 所有編輯都走這裡。tag 相同的連續改動合成一步復原。 */
+  edit = (change: (p: Project) => Project, tag?: string): void => {
+    try {
+      const next = change(this.project);
+      if (next !== this.project) this.history.push({ ...next, modifiedAt: new Date().toISOString() }, tag);
+    } catch (e) { this.fail(e); }
+  };
+  settle = (): void => this.history.settle();
+
+  select = (selection: Selection, panel?: PanelName): void => {
+    this.selection = selection;
+    this.panel = panel;
+    this.emit();
+  };
+  show = (panel: PanelName): void => { this.panel = panel; this.settle(); this.emit(); };
+
+  private find(s: NonNullable<Selection>): unknown {
+    return s.type === 'item' ? this.project.items.find((i) => i.id === s.id) : this.project.clips.find((c) => c.id === s.id);
+  }
+  get item(): Item | undefined { return this.selection?.type === 'item' ? this.project.items.find((i) => i.id === this.selection!.id) : undefined; }
+  /** 選到的影片或聲音片段，不管它在哪一軌。 */
+  get clip(): Clip | undefined {
+    if (this.selection?.type === 'clip') return this.project.clips.find((c) => c.id === this.selection!.id);
+    const item = this.item;
+    return item && 'clip' in item ? item.clip : undefined;
+  }
+  editClip = (change: Partial<Clip>, tag?: string): void => {
+    const s = this.selection;
+    if (s?.type === 'clip') this.edit((p) => updateClip(p, s.id, change), tag);
+    else if (s) this.editItem((i) => {
+      if (!('clip' in i)) return i;
+      const clip = { ...i.clip, ...change };
+      return { ...i, clip, duration: Math.round((clip.out - clip.in) / clip.speed) };
+    }, tag);
+  };
+  editItem = (change: (i: Item) => Item, tag?: string, id = this.selection?.id): void =>
+    this.edit((p) => ({ ...p, items: p.items.map((i) => (i.id === id ? change(i) : i)) }), tag);
+
+  say = (text: string, action?: { label: string; run(): void }): void => {
+    clearTimeout(this.messageTimer);
+    this.message = { text, action };
+    this.messageTimer = setTimeout(() => { this.message = undefined; this.emit(); }, action ? 8000 : 4000);
+    this.emit();
+  };
+  fail = (e: unknown): void => { console.error(e); this.say((e as Error)?.message ?? String(e)); };
+
+  flush = async (): Promise<void> => { await this.saver.flush(); };
+  async close(): Promise<void> {
+    await this.flush();
+    clearTimeout(this.messageTimer);
+    this.thumbs.dispose();
+    this.pool.dispose();
+  }
+
+  subscribe = (l: () => void): (() => void) => { this.listeners.add(l); return () => this.listeners.delete(l); };
+  snapshot = (): number => this.version;
+  private emit(): void { this.version++; for (const l of this.listeners) l(); }
+}
+
+export const EditorContext = createContext<Editor | undefined>(undefined);
+/** 編輯器有任何變動就重新渲染；播放位置變動很頻繁，要另外用 useTime。 */
+export function useEditor(): Editor {
+  const editor = useContext(EditorContext)!;
+  useSyncExternalStore(editor.subscribe, editor.snapshot);
+  return editor;
+}
+export function useTime(step = 1): number {
+  const { player } = useEditor();
+  return useSyncExternalStore((l) => player?.subscribe(l) ?? (() => {}), () => Math.floor((player?.time ?? 0) / step) * step);
+}
+export function usePlaying(): boolean {
+  const { player } = useEditor();
+  return useSyncExternalStore((l) => player?.subscribe(l) ?? (() => {}), () => player?.isPlaying ?? false);
+}

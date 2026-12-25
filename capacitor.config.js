@@ -3,6 +3,6 @@ const probe = process.env.YUYU_EDITOR_TARGET === 'probe';
 
 export default {
   appId: 'com.beethoreven.yuyueditor',
-  appName: 'yuyu-editor',
+  appName: '羽瑜影音',
   webDir: probe ? 'dist/probe' : 'dist/app',
 };

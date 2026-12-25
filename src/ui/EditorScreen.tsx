@@ -1,0 +1,118 @@
+import { ChevronLeft, Maximize2, Pause, Play, Redo2, Undo2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import fontUrl from '../assets/fonts/jf-openhuninn-2.1.ttf?url';
+import { SECOND } from '../core/model';
+import { totalDuration } from '../core/timeline';
+import { clearTextCache } from '../engine/text';
+import * as act from './actions';
+import { clock } from './controls';
+import { ExportDialog } from './ExportDialog';
+import { Panel } from './panels';
+import { Preview } from './Preview';
+import { type Editor, EditorContext, useEditor, usePlaying, useTime } from './store';
+import { Timeline } from './Timeline';
+import { Toolbar } from './Toolbar';
+
+let font: Promise<unknown> | undefined;
+/** 畫在影片上的文字用的字型要先載入，不然第一格會是替代字型。 */
+const loadFont = () => (font ??= new FontFace('jf-openhuninn', `url(${fontUrl})`).load().then((f) => { document.fonts.add(f); clearTextCache(); }));
+
+export function EditorScreen({ editor, onClose }: { editor: Editor; onClose(): void }) {
+  return <EditorContext.Provider value={editor}><Screen onClose={onClose} /></EditorContext.Provider>;
+}
+
+function Screen({ onClose }: { onClose(): void }) {
+  const e = useEditor();
+  const [exporting, setExporting] = useState(false);
+  const [full, setFull] = useState(false);
+  const [over, setOver] = useState(false);
+  useShortcuts(e, full, () => setFull(false));
+  useEffect(() => { void loadFont().then(() => e.player?.refresh()); }, [e, e.player]);
+
+  const leave = async () => {
+    e.player?.pause();
+    await saveCover(e).catch(console.error);
+    onClose();
+  };
+  const empty = !e.project.clips.length;
+  return (
+    <div
+      className={`editor${full ? ' full' : ''}${e.panel ? ' with-panel' : ''}${over ? ' drop' : ''}`}
+      onDragOver={(x) => { if (e.platform.dropped && x.dataTransfer.types.includes('Files')) { x.preventDefault(); setOver(true); } }}
+      onDragLeave={(x) => { if (!x.currentTarget.contains(x.relatedTarget as Node)) setOver(false); }}
+      onDrop={(x) => { x.preventDefault(); setOver(false); void e.platform.dropped?.([...x.dataTransfer.files]).then((f) => act.addClips(e, f)); }}
+    >
+      <header className="top drag">
+        <button className="icon" aria-label="回到我的影片" onClick={() => void leave()}><ChevronLeft size={24} /></button>
+        <h1>{e.project.name}</h1>
+        <button className="button primary small" disabled={empty} onClick={() => { e.player?.pause(); setExporting(true); }}>輸出</button>
+      </header>
+      <Preview full={full} />
+      {full && <button className="icon leave-full" aria-label="離開全螢幕" onClick={() => setFull(false)}><X size={24} /></button>}
+      <Transport onFull={() => setFull(true)} />
+      <Timeline />
+      <Toolbar />
+      <Panel />
+      {e.message && (
+        <div className="toast" role="status">{e.message.text}{e.message.action && <button onClick={e.message.action.run}>{e.message.action.label}</button>}</div>
+      )}
+      {exporting && <ExportDialog onClose={() => setExporting(false)} />}
+    </div>
+  );
+}
+
+function Transport({ onFull }: { onFull(): void }) {
+  const e = useEditor();
+  const time = useTime(SECOND / 10);
+  const playing = usePlaying();
+  const empty = !totalDuration(e.project);
+  return (
+    <div className="transport">
+      <span className="time"><b>{clock(time, true)}</b> / {clock(totalDuration(e.project))}</span>
+      <button className="play" disabled={empty} aria-label={playing ? '暫停' : '播放'} onClick={() => (playing ? e.player?.pause() : void e.player?.play())}>
+        {playing ? <Pause size={24} fill="currentColor" strokeWidth={0} /> : <Play size={24} fill="currentColor" strokeWidth={0} />}
+      </button>
+      <span className="transport-right">
+        <button className="icon" aria-label="復原" disabled={!e.history.canUndo} onClick={() => e.history.undo()}><Undo2 size={21} /></button>
+        <button className="icon" aria-label="重做" disabled={!e.history.canRedo} onClick={() => e.history.redo()}><Redo2 size={21} /></button>
+        <button className="icon" aria-label="全螢幕預覽" disabled={empty} onClick={onFull}><Maximize2 size={19} /></button>
+      </span>
+    </div>
+  );
+}
+
+function useShortcuts(e: Editor, full: boolean, leaveFull: () => void) {
+  useEffect(() => {
+    const down = (k: KeyboardEvent) => {
+      const typing = (k.target as HTMLElement).matches('input:not([type=range]), textarea') || document.querySelector('dialog[open]');
+      if (typing) return;
+      const command = k.metaKey || k.ctrlKey;
+      const frame = SECOND / 30;
+      const jump = (t: number) => { e.player?.pause(); e.player?.seek((e.player?.time ?? 0) + t); };
+      const actions: Record<string, () => void> = command
+        ? { z: () => (k.shiftKey ? e.history.redo() : e.history.undo()), d: () => act.duplicate(e) }
+        : {
+          ' ': () => (e.player?.isPlaying ? e.player.pause() : void e.player?.play()),
+          s: () => act.split(e), q: () => act.trimLeft(e), w: () => act.trimRight(e),
+          backspace: () => act.remove(e), delete: () => act.remove(e),
+          arrowleft: () => jump(k.shiftKey ? -SECOND : -frame), arrowright: () => jump(k.shiftKey ? SECOND : frame),
+          home: () => e.player?.seek(0), end: () => e.player?.seek(totalDuration(e.project)),
+          escape: () => (full ? leaveFull() : e.panel ? e.show(undefined) : e.select(undefined)),
+        };
+      const action = actions[k.key.toLowerCase()];
+      if (action) { k.preventDefault(); action(); }
+    };
+    window.addEventListener('keydown', down);
+    return () => window.removeEventListener('keydown', down);
+  }, [e, full, leaveFull]);
+}
+
+async function saveCover(e: Editor) {
+  const canvas = e.player?.stage.renderer.canvas;
+  if (!canvas || !e.project.clips.length) return;
+  await e.player!.stage.render(e.project, Math.min(SECOND, totalDuration(e.project) / 2));
+  const scale = 480 / Math.max(canvas.width, canvas.height);
+  const small = new OffscreenCanvas(Math.round(canvas.width * scale), Math.round(canvas.height * scale));
+  small.getContext('2d')!.drawImage(canvas, 0, 0, small.width, small.height);
+  await e.platform.store(e.id, 'cover.jpg', await small.convertToBlob({ type: 'image/jpeg', quality: 0.82 }));
+}

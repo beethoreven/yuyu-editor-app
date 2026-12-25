@@ -1,0 +1,28 @@
+import type { ProjectFolder } from '../core/autosave';
+import type { FileWriter } from '../engine/exporter';
+import type { ByteSource } from '../engine/source';
+
+export type PickKind = 'visual' | 'audio' | 'subtitle';
+export interface Picked { name: string; location: string }
+export interface StoredProject { id: string; text: string; cover?: Blob }
+export interface SavedFile { label: string; reveal?: () => void }
+
+/** 介面和引擎只透過這裡碰到檔案；電腦和手機各有一份實作。 */
+export interface Platform {
+  kind: 'desktop' | 'android';
+  list(): Promise<StoredProject[]>;
+  /** 建立專案資料夾，回傳它的 id。 */
+  create(name: string): Promise<string>;
+  copy(id: string, name: string): Promise<string>;
+  /** 移到垃圾桶；平台沒有垃圾桶時才真的刪除。 */
+  remove(id: string): Promise<void>;
+  folder(id: string): ProjectFolder;
+  /** 把這個專案自己產生的檔案存進專案資料夾，回傳可用的 location。 */
+  store(id: string, name: string, data: Blob): Promise<string>;
+  pick(kind: PickKind, multiple: boolean): Promise<Picked[]>;
+  dropped?(files: File[]): Promise<Picked[]>;
+  open(projectId: string, location: string): Promise<ByteSource>;
+  /** 使用者取消時回傳 undefined。 */
+  saveVideo(name: string): Promise<{ writer: FileWriter; saved: SavedFile } | undefined>;
+  saveText(name: string, text: string): Promise<SavedFile | undefined>;
+}

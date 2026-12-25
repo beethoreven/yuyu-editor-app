@@ -1,0 +1,79 @@
+import {
+  ArrowLeftToLine, ArrowRightToLine, Captions, CopyPlus, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Music2, Palette, PauseCircle, Ratio,
+  Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2,
+} from 'lucide-react';
+import { defaultTransform } from '../core/model';
+import * as act from './actions';
+import { type Editor, type PanelName, useEditor } from './store';
+
+export interface Tool { name: string; icon: LucideIcon; run(e: Editor): void; panel?: PanelName; primary?: boolean; danger?: boolean }
+
+const open = (panel: PanelName) => ({ panel, run: (e: Editor) => e.show(e.panel === panel ? undefined : panel) });
+const EVERYTHING: Tool[] = [
+  { name: '文字', icon: Type, run: act.addText, primary: true },
+  { name: '字幕', icon: Captions, ...open('captions'), primary: true },
+  { name: '音樂', icon: Music2, run: (e) => void act.addMusic(e), primary: true },
+  { name: '特效', icon: Sparkles, ...open('effects'), primary: true },
+  { name: '畫中畫', icon: Layers, run: (e) => void act.addOverlay(e), primary: true },
+  { name: '比例', icon: Ratio, ...open('canvas'), primary: true },
+];
+const split: Tool = { name: '分割', icon: Scissors, run: act.split, primary: true };
+const copy: Tool = { name: '複製', icon: CopyPlus, run: act.duplicate };
+const remove: Tool = { name: '刪除', icon: Trash2, run: act.remove, primary: true, danger: true };
+const speed: Tool = { name: '速度', icon: Gauge, ...open('speed') };
+const volume: Tool = { name: '音量', icon: Volume2, ...open('volume') };
+const LOOK: Tool[] = [
+  { name: '濾鏡', icon: Palette, ...open('filter'), primary: true },
+  { name: '調色', icon: SlidersHorizontal, ...open('adjust') },
+  { name: '動畫', icon: Wand2, ...open('animate') },
+];
+const SHAPE: Tool[] = [
+  { name: '左右翻轉', icon: FlipHorizontal2, run: (e) => e.editClip({ transform: { ...e.clip!.transform, flip: !e.clip!.transform.flip } }) },
+  { name: '轉 90 度', icon: RotateCw, run: (e) => e.editClip({ transform: { ...e.clip!.transform, rotation: (Math.round(e.clip!.transform.rotation / 90) * 90 + 90) % 360 } }) },
+  { name: '還原位置', icon: Undo, run: (e) => e.editClip({ transform: defaultTransform(), keyframes: [] }) },
+];
+
+export function toolsFor(e: Editor): Tool[] {
+  const s = e.selection;
+  if (!s) return EVERYTHING;
+  if (s.type === 'transition') return [{ name: '轉場', icon: Sparkles, ...open('transition'), primary: true }, remove];
+  const media = e.clip && e.project.media[e.clip.mediaId];
+  if (s.type === 'clip') {
+    const video = media?.kind === 'video' && e.clip?.freezeAt === undefined;
+    return [
+      split,
+      { name: '刪左側', icon: ArrowLeftToLine, run: act.trimLeft, primary: true },
+      { name: '刪右側', icon: ArrowRightToLine, run: act.trimRight, primary: true },
+      ...LOOK, ...(video ? [speed] : []), ...(video && media.hasAudio ? [volume] : []),
+      ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
+      ...SHAPE, copy, remove,
+    ];
+  }
+  switch (e.item?.type) {
+    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, { ...copy, primary: true }, remove];
+    case 'caption': return [{ name: '字幕清單', icon: Captions, ...open('captions'), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, split, remove];
+    case 'effect': return [{ name: '特效', icon: Sparkles, ...open('effects'), primary: true }, split, { ...copy, primary: true }, remove];
+    case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, copy, remove];
+    case 'music': case 'voice': return [{ ...volume, primary: true }, split, { ...speed, primary: true }, { ...copy, primary: true }, remove];
+    default: return [remove];
+  }
+}
+
+export function Toolbar() {
+  const e = useEditor();
+  const tools = toolsFor(e);
+  const empty = !e.project.clips.length;
+  const extra = tools.some((t) => !t.primary);
+  const button = (t: Tool) => (
+    <button key={t.name} className={`tool${t.panel && t.panel === e.panel ? ' on' : ''}${t.danger ? ' danger' : ''}${t.primary ? '' : ' extra'}`} disabled={empty && t.icon !== ImagePlus} onClick={() => t.run(e)}>
+      <t.icon size={23} strokeWidth={1.8} /><span>{t.name}</span>
+    </button>
+  );
+  return (
+    <nav className="toolbar" aria-label="工具">
+      {tools.filter((t) => !t.danger).map(button)}
+      {extra && <button className={`tool more${e.panel === 'more' ? ' on' : ''}`} onClick={() => e.show('more')}><MoreHorizontal size={23} /><span>更多</span></button>}
+      {tools.filter((t) => t.danger).map(button)}
+    </nav>
+  );
+}
