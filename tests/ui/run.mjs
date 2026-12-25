@@ -1,19 +1,22 @@
-// 用法：electron tests/ui/run.mjs <輸出資料夾> <示範素材資料夾> <desktop|phone>
+// 用法：electron tests/ui/run.mjs <輸出資料夾> <示範素材資料夾> <desktop|phone> [basic|speech|vision|extras]
+// speech 需要環境變數 MODELS 指向放語音模型的資料夾。
 // 在真正的 App 裡用滑鼠和鍵盤操作，檢查結果並截圖。
 import { app } from 'electron';
+import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 process.env.YUYU_EDITOR_TEST = '1';
-const [out, media, mode] = process.argv.slice(2);
+const [out, media, mode, part = 'basic'] = process.argv.slice(2);
 const phone = mode === 'phone';
 app.setPath('userData', join(out, 'profile'));
-const limit = setTimeout(() => { console.error('逾時'); app.exit(2); }, 75_000);
+const limit = setTimeout(() => { console.error('逾時'); app.exit(2); }, 100_000);
 const { start } = await import('../../electron/main.mjs');
 
 let picks = [];
+let mediaAt = media;
 const dialogs = {
-  showOpenDialog: async () => ({ canceled: false, filePaths: picks.map((n) => join(media, n)) }),
+  showOpenDialog: async () => ({ canceled: false, filePaths: picks.map((n) => join(mediaAt, n)) }),
   showSaveDialog: async ({ defaultPath }) => ({ canceled: false, filePath: defaultPath }),
 };
 const results = [];
@@ -43,14 +46,229 @@ const saved = async () => { await js('await window.yuyuEditorFlush()'); const [i
 const check = (name, ok, detail = '') => { results.push(`${ok ? 'OK ' : 'NG '}${name}${ok ? '' : `　${JSON.stringify(detail)}`}`); };
 const tool = async (name) => { if (phone && await js(`return !(${byName(name)})`)) await press('更多'); await press(name); };
 const closePanel = async () => { if (await js(`return !!(${byName('完成')})`)) await press('完成'); };
-const seek = async (seconds) => { await js(`document.querySelector('.scroll').scrollLeft = ${seconds * 60}`); await sleep(250); };
+const seek = async (seconds) => {
+  await js(`document.querySelector('.scroll').scrollLeft = ${seconds * 60}`);
+  const shown = `(() => { const [m, s] = document.querySelector('.time b').innerText.split(':').map(Number); return Math.abs(m * 60 + s - ${seconds}) < 0.15; })()`;
+  await until(shown, `跳到 ${seconds} 秒`);
+  await sleep(150);
+};
+
+const asked = [];
+/** 假的 Claude：把每句的「海鷗」改成「大海鷗」，用來確認流程，不會連到外面。 */
+const connect = async (key, request) => {
+  asked.push({ key, request });
+  const { 要校正的字幕: lines } = JSON.parse(request.messages[0].content);
+  return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ lines: lines.map((l) => ({ id: l.id, text: l.text.replace('海鷗', '大海鷗') })) }) }] };
+};
+const cipher = { isEncryptionAvailable: () => true, encryptString: (t) => Buffer.from(Buffer.from(t).toString('base64')), decryptString: (b) => Buffer.from(b.toString(), 'base64').toString() };
+const fetchModel = async (url) => ({ ok: true, body: createReadStream(join(process.env.MODELS, url.split('/').at(-1))) });
+const deselect = () => js('document.querySelector(".content").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+const option = (label, name) => click(`[...document.querySelectorAll('[aria-label="${label}"] button')].find((b) => b.innerText.trim().startsWith(${JSON.stringify(name)}))`);
+const jobDone = async (what, ms = 45000) => { await sleep(300); await until('!document.querySelector(".job")', what, ms); await sleep(300); };
+const message = () => js('return document.querySelector(".toast")?.innerText ?? ""');
+async function open(...files) {
+  picks = files;
+  await press('新影片');
+  await click('document.querySelector(".start")');
+  await until(`document.querySelectorAll(".clip").length === ${files.length}`, '匯入');
+  await sleep(500);
+}
+
+async function speech() {
+  await press('設定');
+  await press('下載Whisper 小');
+  await until(`${byName('刪除Whisper 小')}`, '模型下載完成', 20000);
+  check('模型下載並驗證雜湊', true);
+  await click('[...document.querySelectorAll(".model-pick")].find((b) => b.innerText.includes("Whisper 小"))');
+  await click('document.querySelector(".key-form input")');
+  await win.webContents.insertText('test-key-123');
+  await press('儲存');
+  await until('document.body.innerText.includes("金鑰已經存好")', '金鑰存好');
+  const stored = await readFile(join(out, 'profile', 'claude.key'), 'utf8');
+  check('金鑰不是明文存放，檔案只有自己能讀', !stored.includes('test-key') && ((await stat(join(out, 'profile', 'claude.key'))).mode & 0o77) === 0);
+  await shot('20_設定');
+  await press('授權資訊');
+  check('授權資訊列出套件與素材', await js('return document.querySelectorAll(".credits details").length') >= 12, await js('return document.querySelectorAll(".credits details").length'));
+  await press('返回');
+  await press('完成');
+
+  await open('說話.mp4');
+  await deselect();
+  await press('字幕');
+  await press('自動產生');
+  await until(`${byName('開始')}`, '可以開始');
+  await click('document.querySelector(".dialog input.field")');
+  await win.webContents.insertText('小魚');
+  await shot('21_自動字幕');
+  await press('開始');
+  await until('document.querySelectorAll(".caption-list li").length > 0', '辨識完成', 60000);
+  const lines = (await saved()).items.filter((i) => i.type === 'caption').sort((a, b) => a.start - b.start);
+  const all = lines.map((l) => l.text).join('');
+  check('辨識出國語內容', all.includes('海邊') && all.includes('捷運') && lines.length >= 5, lines.map((l) => l.text));
+  check('每句長度適中、時間不重疊', lines.every((l) => [...l.text].length <= 18) && lines.slice(1).every((l, i) => l.start >= lines[i].start + lines[i].duration), lines.map((l) => [l.start, l.duration]));
+  check('有送去校正並保留原文', all.includes('大海鷗') && lines.some((l) => l.original?.includes('海鷗')) && asked[0]?.key === 'test-key-123' && asked[0].request.messages[0].content.includes('小魚'));
+  check('送出的內容沒有檔名或聲音', !/說話\.mp4|audio|pcm/.test(JSON.stringify(asked[0].request)));
+  await shot('22_字幕結果');
+  await click('[...document.querySelectorAll(".caption-list li")].find((l) => l.querySelector("textarea").value.includes("大海鷗")).querySelector("textarea")');
+  await sleep(300);
+  await click('document.querySelector(\'.caption-tools [aria-label^="還原成"]\')');
+  await sleep(200);
+  check('可以還原單句', !(await saved()).items.some((i) => i.text?.includes('大海鷗')));
+  await closePanel();
+  await deselect();
+  await tool('剪掉安靜');
+  await until('document.querySelectorAll(".ranges li").length > 0', '找到安靜段落', 15000);
+  await sleep(300);
+  await shot('23_剪掉安靜');
+  const before = await saved();
+  await click('document.querySelector(".dialog .button.primary")');
+  await sleep(400);
+  const after = await saved();
+  const total = (p) => p.clips.reduce((n, c) => n + (c.out - c.in) / c.speed, 0) / 1e6;
+  check('剪掉安靜段落，字幕一句都沒少', total(after) < total(before) - 0.8 && after.items.filter((i) => i.type === 'caption').length === before.items.filter((i) => i.type === 'caption').length, [total(before), total(after)]);
+}
+
+async function vision() {
+  await open('人.mp4');
+  await click('document.querySelector(".clip")');
+  await tool('去背');
+  await press('開始去背');
+  await jobDone('去背');
+  await until('document.querySelector(\'[aria-label="去背效果"]\')', '去背選項');
+  await option('去背效果', '換成顏色');
+  await seek(2);
+  check('去背結果存進專案', (await saved()).clips[0].cutout?.mode === 'color' && (await readdir(join(root, (await readdir(root))[0]))).some((f) => f.startsWith('去背-')));
+  await shot('30_去背');
+  await press('取消去背');
+  await closePanel();
+  await tool('美顏');
+  await press('開始');
+  await jobDone('找臉');
+  await option('美顏分類', '五官');
+  check('美顏套用自然預設', (await saved()).clips[0].beauty?.smooth === 0.45, (await saved()).clips[0].beauty);
+  await shot('31_美顏');
+  await closePanel();
+  await deselect();
+  await seek(0.2);
+  await press('文字');
+  await until('document.activeElement.matches("textarea")', '文字輸入框');
+  await closePanel();
+  const box = await place('document.querySelector(".box")');
+  const screen = await js('const r = document.querySelector(".screen").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }');
+  await drag(box, screen.x + screen.w * 0.3 - box.x, screen.y + screen.h * 0.4 - box.y);
+  await tool('跟著目標');
+  await jobDone('追蹤');
+  const keys = (await saved()).items[0].keyframes;
+  check('文字跟著目標移動', keys.length >= 2 && keys.at(-1).values.x - keys[0].values.x > 0.2, keys);
+  await deselect();
+  await tool('比例');
+  await click('[...document.querySelectorAll(".ratios button")].find((b) => b.innerText.trim() === "9:16")');
+  await closePanel();
+  await click('document.querySelector(".clip")');
+  await tool('跟著人');
+  await jobDone('跟著人');
+  const clip = (await saved()).clips[0];
+  check('換直式後畫面跟著人', clip.transform.scale > 2 && clip.keyframes.length >= 3, [clip.transform, clip.keyframes.length]);
+  await seek(3);
+  await shot('32_跟著人');
+}
+
+async function extras() {
+  await open('海邊.mp4', '公園.mp4');
+  await deselect();
+  await seek(1);
+  await press('貼紙');
+  await shot('40_貼紙');
+  await click('document.querySelector(".stickers button")');
+  await sleep(300);
+  await until('document.querySelector(".lane.sticker .item")', '貼紙');
+  await closePanel();
+  await tool('關鍵影格');
+  await press('在這裡加一格');
+  await seek(2);
+  const box = await place('document.querySelector(".box")');
+  await drag(box, 40, 60);
+  const keys = (await saved()).items[0].keyframes;
+  check('關鍵影格：移動後自動多一格', keys.length === 2 && keys[1].values.y > keys[0].values.y, keys);
+  await shot('41_關鍵影格');
+  await closePanel();
+  await deselect();
+  await tool('音樂');
+  await click('document.querySelector(\'.sounds [aria-label^="加入"]\')');
+  await until('document.querySelector(".lane.sound .item")', '音效');
+  check('音效存進專案資料夾', Object.values((await saved()).media).some((m) => m.location.startsWith('project:')));
+  await closePanel();
+  await deselect();
+  await tool('主題');
+  await click('document.querySelector(".themes button")');
+  check('套用主題', (await saved()).clips.every((c) => c.filter && c.transition));
+  await closePanel();
+  await seek(0);
+  await tool('錄旁白');
+  // 用合成的聲音代替麥克風，不觸發系統的權限詢問。
+  await js('const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination(); o.connect(d); o.start(); navigator.mediaDevices.getUserMedia = async () => d.stream;');
+  await press('開始錄音');
+  await until(`${byName('停止錄音')}`, '錄音中');
+  await sleep(1800);
+  await shot('42_錄旁白');
+  await press('停止錄音');
+  await until('[...document.querySelectorAll(".lane.sound .item")].some((i) => i.innerText.includes("旁白"))', '旁白');
+  const voice = (await saved()).items.find((i) => i.type === 'voice');
+  check('旁白從原本的位置開始，長度接近', voice.start < 1e5 && voice.duration > 1.2e6 && voice.duration < 2.6e6, [voice.start, voice.duration]);
+  await closePanel();
+  await deselect();
+  await seek(0.2);
+  await press('文字');
+  await until('document.querySelectorAll(".fonts button").length > 1', '字型');
+  picks = ['測試字型.ttf'];
+  await click('[...document.querySelectorAll(".fonts button")].at(-1)');
+  await sleep(700);
+  check('匯入字型並套用', (await saved()).fonts?.length === 1 && (await saved()).items.find((i) => i.type === 'text').style.font === (await saved()).fonts[0].family);
+  await closePanel();
+  await click('document.querySelector(".clip")');
+  await tool('濾鏡');
+  picks = ['反相.cube'];
+  await press('匯入 .cube');
+  await sleep(500);
+  check('匯入濾鏡並套用', (await saved()).luts?.length === 1 && (await saved()).clips[0].filter.id === (await saved()).luts[0].id);
+  await closePanel();
+  await tool('倒放');
+  await tool('定格');
+  check('倒放和定格', (await saved()).clips.some((c) => c.reverse) && (await saved()).clips.some((c) => c.freezeAt !== undefined));
+  const original = await saved();
+  await press('回到我的影片');
+  await until('document.querySelector(".card img")', '首頁');
+  await press('更多');
+  await shot('43_專案選單');
+  await press('整包備份');
+  await until('document.querySelector(".notice.good")', '備份完成', 20000);
+  const [zip] = (await readdir(join(out, 'exports'))).filter((f) => f.endsWith('.zip'));
+  picks = [zip];
+  mediaAt = join(out, 'exports');
+  await press('匯入備份');
+  await until('document.querySelectorAll(".card").length === 2', '匯入備份', 20000);
+  const folders = await readdir(root);
+  const copies = await Promise.all(folders.map(async (f) => JSON.parse(await readFile(join(root, f, 'project.json'), 'utf8'))));
+  const other = copies.find((c) => c.id !== original.id);
+  check('備份匯入後內容相同，素材都在資料夾裡', other.clips.length === original.clips.length && other.items.length === original.items.length && Object.values(other.media).every((m) => m.location.startsWith('project:')));
+  await click('document.querySelector(".cover")');
+  await until('document.querySelector(".clip")', '開啟匯入的專案');
+  await sleep(800);
+  check('匯入的專案素材都打得開', !(await js('return !!document.querySelector(".missing")')));
+}
 
 async function flow() {
   await rm(root, { recursive: true, force: true });
+  await rm(join(out, 'exports'), { recursive: true, force: true });
+  for (const old of ['models', 'claude.key']) await rm(join(out, 'profile', old), { recursive: true, force: true });
   await mkdir(join(out, 'exports'), { recursive: true });
-  win = await start({ root, exportDir: join(out, 'exports'), dialogs, size: phone ? { width: 390, height: 844 } : { width: 1360, height: 860 } });
+  win = await start({ root, exportDir: join(out, 'exports'), dialogs, cipher, connect, fetchModel, microphone: () => true, size: phone ? { width: 390, height: 844 } : { width: 1360, height: 860 } });
+  // 視窗不在最前面時不會有焦點事件，模擬成使用中的視窗。
+  win.webContents.debugger.attach();
+  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   win.webContents.on('console-message', (e) => { if (e.level === 'error') console.error('主控台：', e.message); });
   await until('document.fonts.status === "loaded" && document.querySelector(".new-card")', '首頁');
+  if (part !== 'basic') { await ({ speech, vision, extras })[part](); return; }
   await shot('01_空的首頁');
 
   await press('新影片');
@@ -123,10 +341,11 @@ async function flow() {
   picks = ['輕快的歌.m4a'];
   await seek(0);
   await press('音樂');
+  await press('從檔案加入');
   await until('document.querySelector(".lane.sound .item")', '音樂');
   await sleep(500);
   await js('document.querySelector(".content").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
-  await press('比例');
+  await tool('比例');
   await click('[...document.querySelectorAll(".ratios button")].find((b) => b.innerText.trim() === "9:16")');
   await press('模糊畫面');
   await shot('09_比例');
@@ -177,7 +396,7 @@ async function flow() {
   } finally { await rename(join(media, '搬走.mp4'), join(media, '海邊.mp4')); }
 }
 
-app.whenReady().then(flow).catch(async (e) => { results.push(`NG ${e.message}`); if (win) await shot('99_失敗').catch(() => {}); }).finally(() => {
+app.whenReady().then(flow).catch(async (e) => { results.push(`NG ${e.message}`); if (win) await shot(`99_失敗_${part}`).catch(() => {}); }).finally(() => {
   clearTimeout(limit);
   console.log(results.join('\n'));
   app.exit(results.some((r) => r.startsWith('NG')) ? 1 : 0);

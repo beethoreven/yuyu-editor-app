@@ -66,6 +66,13 @@ const steps: Record<string, (arg?: string) => Promise<unknown>> = {
       await stage.render(await build(name), 0);
       out[name] = [pixel(stage.renderer, 0.25, 0.5), pixel(stage.renderer, 0.75, 0.5)];
     }
+    // 畫過文字之後才第一次用濾鏡，顏色也要正確。
+    const late = new Stage(new OffscreenCanvas(192, 108), pool, true);
+    const p = await build('grey_sdr.mp4');
+    await late.render({ ...p, items: [{ id: 't', type: 'caption', text: '字', start: 0, duration: SECOND }] }, 0);
+    await late.render(updateClip(p, p.clips[0].id, { filter: { id: 'mono', strength: 1 } }), 0);
+    out['文字後的濾鏡'] = [pixel(late.renderer, 0.25, 0.5), late.renderer.gl.getError()];
+    late.dispose();
     stage.dispose();
     return out;
   },

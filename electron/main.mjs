@@ -10,7 +10,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 if (!app.requestSingleInstanceLock()) app.quit();
 
 /** 測試時可以換掉對話框和存放位置。 */
-export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'), exportDir = app.getPath('videos'), dialogs = dialog, cipher = safeStorage, connect = askClaude, fetchModel = fetch, show = true, size = {} } = {}) {
+export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'), exportDir = app.getPath('videos'), dialogs = dialog, cipher = safeStorage, connect = askClaude, fetchModel = fetch, microphone = () => (process.platform === 'darwin' ? systemPreferences.askForMediaAccess('microphone') : true), show = true, size = {} } = {}) {
   await app.whenReady();
   protocol.handle('app', (request) => {
     const file = normalize(join(page, decodeURIComponent(new URL(request.url).pathname)));
@@ -27,7 +27,7 @@ export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'),
     }),
     ...createClaude({ path: join(data, 'claude.key'), cipher, connect }),
     // Mac 第一次用麥克風要先問系統。
-    'microphone:ask': () => (process.platform === 'darwin' ? systemPreferences.askForMediaAccess('microphone') : true),
+    'microphone:ask': () => microphone(),
   };
   ipcMain.handle('yuyu-editor', async (event, name, args) => {
     if (!event.senderFrame?.url.startsWith('app://main/') || !Object.hasOwn(actions, name)) return { error: '不允許的動作' };

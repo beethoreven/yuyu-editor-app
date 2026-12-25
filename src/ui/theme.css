@@ -134,7 +134,7 @@ button:disabled { opacity: .35; cursor: default; }
   .home { padding-inline: 48px; } .grid { grid-template-columns: repeat(auto-fill, minmax(204px, 1fr)); gap: 32px 24px; }
   .editor:not(.full) { grid-template: 'top top' auto 'preview panel' minmax(0, 1fr) 'transport panel' auto 'tools tools' auto 'timeline timeline' clamp(210px, 32vh, 340px) / minmax(0, 1fr) 0; }
   .editor.with-panel:not(.full) { grid-template-columns: minmax(0, 1fr) 372px; }
-  .top { padding-left: 84px; } .top h1 { text-align: center; } .toolbar { justify-content: center; gap: 4px; padding: 6px 12px 10px; } .tool { flex: 0 0 auto; width: 74px; } .toolbar .extra { display: flex; } .toolbar .more { display: none; }
+  .top { padding-left: 84px; } .top h1 { text-align: center; } .toolbar { justify-content: safe center; gap: 2px; padding: 6px 12px 10px; overflow-x: auto; scrollbar-width: none; } .toolbar .tool { flex: 0 1 72px; min-width: 60px; } .toolbar .extra { display: flex; } .toolbar .more { display: none; }
   .panel { position: static; grid-area: panel; height: auto; min-height: 0; margin: 0 14px 6px 0; border-radius: var(--r-l); }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
