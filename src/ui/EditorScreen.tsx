@@ -1,21 +1,16 @@
 import { ChevronLeft, Maximize2, Pause, Play, Redo2, Undo2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import fontUrl from '../assets/fonts/jf-openhuninn-2.1.ttf?url';
 import { SECOND } from '../core/model';
 import { totalDuration } from '../core/timeline';
-import { clearTextCache } from '../engine/text';
 import * as act from './actions';
 import { clock } from './controls';
 import { ExportDialog } from './ExportDialog';
 import { Panel } from './panels';
 import { Preview } from './Preview';
+import { RecognizeDialog, SilenceDialog } from './SpeechDialogs';
 import { type Editor, EditorContext, useEditor, usePlaying, useTime } from './store';
 import { Timeline } from './Timeline';
 import { Toolbar } from './Toolbar';
-
-let font: Promise<unknown> | undefined;
-/** 畫在影片上的文字用的字型要先載入，不然第一格會是替代字型。 */
-const loadFont = () => (font ??= new FontFace('jf-openhuninn', `url(${fontUrl})`).load().then((f) => { document.fonts.add(f); clearTextCache(); }));
 
 export function EditorScreen({ editor, onClose }: { editor: Editor; onClose(): void }) {
   return <EditorContext.Provider value={editor}><Screen onClose={onClose} /></EditorContext.Provider>;
@@ -23,11 +18,10 @@ export function EditorScreen({ editor, onClose }: { editor: Editor; onClose(): v
 
 function Screen({ onClose }: { onClose(): void }) {
   const e = useEditor();
-  const [exporting, setExporting] = useState(false);
   const [full, setFull] = useState(false);
   const [over, setOver] = useState(false);
   useShortcuts(e, full, () => setFull(false));
-  useEffect(() => { void loadFont().then(() => e.player?.refresh()); }, [e, e.player]);
+  useEffect(() => { void act.loadOwnAssets(e); }, [e]);
 
   const leave = async () => {
     e.player?.pause();
@@ -45,7 +39,7 @@ function Screen({ onClose }: { onClose(): void }) {
       <header className="top drag">
         <button className="icon" aria-label="回到我的影片" onClick={() => void leave()}><ChevronLeft size={24} /></button>
         <h1>{e.project.name}</h1>
-        <button className="button primary small" disabled={empty} onClick={() => { e.player?.pause(); setExporting(true); }}>輸出</button>
+        <button className="button primary small" disabled={empty} onClick={() => e.openDialog('export')}>輸出</button>
       </header>
       <Preview full={full} />
       {full && <button className="icon leave-full" aria-label="離開全螢幕" onClick={() => setFull(false)}><X size={24} /></button>}
@@ -56,7 +50,9 @@ function Screen({ onClose }: { onClose(): void }) {
       {e.message && (
         <div className="toast" role="status">{e.message.text}{e.message.action && <button onClick={e.message.action.run}>{e.message.action.label}</button>}</div>
       )}
-      {exporting && <ExportDialog onClose={() => setExporting(false)} />}
+      {e.dialog === 'export' && <ExportDialog onClose={() => e.openDialog(undefined)} />}
+      {e.dialog === 'recognize' && <RecognizeDialog onClose={() => e.openDialog(undefined)} />}
+      {e.dialog === 'silence' && <SilenceDialog onClose={() => e.openDialog(undefined)} />}
     </div>
   );
 }
@@ -110,7 +106,7 @@ function useShortcuts(e: Editor, full: boolean, leaveFull: () => void) {
 async function saveCover(e: Editor) {
   const canvas = e.player?.stage.renderer.canvas;
   if (!canvas || !e.project.clips.length) return;
-  await e.player!.stage.render(e.project, Math.min(SECOND, totalDuration(e.project) / 2));
+  await e.player!.stage.render(e.project, e.project.cover?.type === 'frame' ? e.project.cover.time : Math.min(SECOND, totalDuration(e.project) / 2));
   const scale = 480 / Math.max(canvas.width, canvas.height);
   const small = new OffscreenCanvas(Math.round(canvas.width * scale), Math.round(canvas.height * scale));
   small.getContext('2d')!.drawImage(canvas, 0, 0, small.width, small.height);

@@ -2,15 +2,16 @@ import { createContext, useContext, useSyncExternalStore } from 'react';
 import { Autosaver } from '../core/autosave';
 import { History } from '../core/history';
 import type { Clip, Item, Media, Project } from '../core/model';
-import { updateClip } from '../core/timeline';
+import { type Slot, layout, updateClip } from '../core/timeline';
 import { MediaPool } from '../engine/frames';
 import { Player } from '../engine/player';
 import type { Platform } from '../platform/platform';
 import { Thumbs } from './thumbs';
 
 export type Selection = { type: 'clip' | 'item' | 'transition'; id: string } | undefined;
+export type DialogName = 'export' | 'recognize' | 'silence' | undefined;
 export type PanelName =
-  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | undefined;
+  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | undefined;
 
 /** 一個開著的專案：內容、復原紀錄、選取、播放器和自動儲存。 */
 export class Editor {
@@ -21,6 +22,7 @@ export class Editor {
   player: Player | undefined;
   selection: Selection;
   panel: PanelName;
+  dialog: DialogName;
   message: { text: string; action?: { label: string; run(): void } } | undefined;
   private version = 0;
   private listeners = new Set<() => void>();
@@ -66,10 +68,13 @@ export class Editor {
   };
   show = (panel: PanelName): void => { this.panel = panel; this.settle(); this.emit(); };
 
+  openDialog = (dialog: DialogName): void => { this.player?.pause(); this.dialog = dialog; this.emit(); };
+
   private find(s: NonNullable<Selection>): unknown {
     return s.type === 'item' ? this.project.items.find((i) => i.id === s.id) : this.project.clips.find((c) => c.id === s.id);
   }
   get item(): Item | undefined { return this.selection?.type === 'item' ? this.project.items.find((i) => i.id === this.selection!.id) : undefined; }
+  get slot(): Slot | undefined { return this.selection?.type === 'clip' ? layout(this.project.clips).find((s) => s.clip.id === this.selection!.id) : undefined; }
   /** 選到的影片或聲音片段，不管它在哪一軌。 */
   get clip(): Clip | undefined {
     if (this.selection?.type === 'clip') return this.project.clips.find((c) => c.id === this.selection!.id);

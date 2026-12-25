@@ -8,3 +8,6 @@ release/
 *.keystore
 *.jks
 key.properties
+native/whisper.cpp/
+build/native/
+android/app/.cxx/

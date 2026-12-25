@@ -1,11 +1,13 @@
-import { Copy, Film, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Copy, Film, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { saveProject } from '../core/autosave';
+import { exportBundle, importBundle } from '../core/bundle';
 import { type Project, newProject } from '../core/model';
 import { ProjectFileError, parseProject } from '../core/project_file';
 import { totalDuration } from '../core/timeline';
 import type { Platform } from '../platform/platform';
 import { Dialog, clock } from './controls';
+import { SettingsDialog } from './SettingsDialog';
 
 interface Entry { id: string; project?: Project; problem?: string; cover?: string }
 
@@ -24,8 +26,11 @@ export function Home({ platform, onOpen, error, onError }: {
 }) {
   const [entries, setEntries] = useState<Entry[]>();
   const [menu, setMenu] = useState<string>();
+  const [settings, setSettings] = useState(false);
   const [renaming, setRenaming] = useState<Entry>();
   const [removing, setRemoving] = useState<Entry>();
+  const [working, setWorking] = useState<{ title: string; ratio: number }>();
+  const [note, setNote] = useState<string>();
   const busy = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -41,6 +46,7 @@ export function Home({ platform, onOpen, error, onError }: {
     if (busy.current) return;
     busy.current = true;
     onError(undefined);
+    setNote(undefined);
     try { await job(); } catch (e) { onError((e as Error).message); } finally { busy.current = false; }
   };
   useEffect(() => { void run(refresh); }, [refresh]);
@@ -52,6 +58,19 @@ export function Home({ platform, onOpen, error, onError }: {
     await saveProject(platform.folder(id), newProject(name));
     await onOpen(id);
   });
+  const backup = (e: Entry) => run(async () => {
+    const target = await platform.saveBundle(`${e.project!.name}.zip`);
+    if (!target) return;
+    try { await exportBundle(e.project!, (l) => platform.open(e.id, l), target.writer, (ratio) => setWorking({ title: '正在打包', ratio })); } finally { setWorking(undefined); }
+    setNote(`備份存好了：${target.saved.label}`);
+  });
+  const restore = () => run(async () => {
+    const [file] = await platform.pick('bundle', false);
+    if (!file) return;
+    const source = await platform.open('', file.location);
+    try { await importBundle(source, platform, (ratio) => setWorking({ title: '正在匯入', ratio })); } finally { source.close?.(); setWorking(undefined); }
+    await refresh();
+  });
   const duplicate = (e: Entry) => run(async () => {
     const name = `${e.project!.name} 副本`;
     const id = await platform.copy(e.id, name);
@@ -61,7 +80,10 @@ export function Home({ platform, onOpen, error, onError }: {
 
   return (
     <main className="home" onClick={() => setMenu(undefined)}>
-      <header className="home-top drag"><p>羽瑜影音</p><h1>我的影片</h1></header>
+      <header className="home-top drag"><div><p>羽瑜影音</p><h1>我的影片</h1></div><span className="row"><button className="icon" aria-label="匯入備份" title="匯入備份" onClick={restore}><ArchiveRestore size={23} /></button><button className="icon" aria-label="設定" onClick={() => setSettings(true)}><Settings size={23} /></button></span></header>
+      {working && <Dialog title={working.title} onClose={() => {}}><div className="progress" role="progressbar" aria-valuenow={Math.round(working.ratio * 100)}><i style={{ width: `${working.ratio * 100}%` }} /></div></Dialog>}
+      {note && <p className="notice good" role="status">{note}</p>}
+      {settings && <SettingsDialog platform={platform} onClose={() => setSettings(false)} />}
       {error && <p className="notice" role="alert">{error}</p>}
       <div className="grid">
         <button className="new-card" onClick={create}><span className="plus"><Plus size={30} strokeWidth={2.4} /></span>新影片</button>
@@ -78,6 +100,7 @@ export function Home({ platform, onOpen, error, onError }: {
                 <div className="menu" role="menu">
                   {e.project && <button onClick={() => setRenaming(e)}><Pencil size={17} />改名</button>}
                   {e.project && <button onClick={() => duplicate(e)}><Copy size={17} />複製一份</button>}
+                  {e.project && <button onClick={() => backup(e)}><Archive size={17} />整包備份</button>}
                   <button className="danger" onClick={() => setRemoving(e)}><Trash2 size={17} />刪除</button>
                 </div>
               )}

@@ -37,10 +37,11 @@ export function FilterThumbs({ value, onChange }: { value: string | undefined; o
       if (!stop) setUrls(made);
     })().catch(() => {});
     return () => { stop = true; };
-  }, [source, id]);
+  }, [source, id, e.project.luts]);
+  const own = new Set(e.project.luts?.map((l) => l.id));
   return (
     <div className="filters" role="radiogroup" aria-label="濾鏡">
-      {[['', '原圖'], ...Object.entries(FILTERS).map(([k, f]) => [k, f.name])].map(([key, name]) => (
+      {[['', '原圖'], ...Object.entries(FILTERS).filter(([k]) => !k.startsWith('own-') || own.has(k)).map(([k, f]) => [k, f.name])].map(([key, name]) => (
         <button key={key} role="radio" aria-checked={(value ?? '') === key} className={(value ?? '') === key ? 'on' : ''} onClick={() => onChange(key || undefined)}>
           <i style={{ backgroundImage: urls[key] && `url(${urls[key]})` }} />{name}
         </button>

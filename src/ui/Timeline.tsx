@@ -1,6 +1,7 @@
 import { AudioLines, Blend, Mic, Music2, Plus, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import { type CSSProperties, type PointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type Clip, type Item, type Media, SECOND } from '../core/model';
+import { STICKERS } from '../assets/catalog';
+import { type Clip, type Item, type Keyframe, type Media, SECOND } from '../core/model';
 import { MIN_DURATION, type Slot, layout, moveClip, snap, totalDuration, updateClip } from '../core/timeline';
 import { EFFECTS } from '../engine/looks';
 import * as act from './actions';
@@ -223,6 +224,7 @@ function MainClip({ slot, pixels, view, slots }: { slot: Slot; pixels: number; v
     >
       <Strip clip={clip} media={media} left={slot.start * pixels} width={width} pixels={pixels} view={view} />
       {(clip.speed !== 1 || clip.reverse || clip.freezeAt !== undefined) && <b className="tag">{clip.freezeAt !== undefined ? '定格' : `${clip.reverse ? '倒放 ' : ''}${clip.speed !== 1 ? `${clip.speed}×` : ''}`}</b>}
+      {selected && <Diamonds keyframes={clip.keyframes} pixels={pixels} />}
       {selected && <><em>{clock(slot.end - slot.start, true)}</em><Grips onStart={trim('start')} onEnd={trim('end')} /></>}
     </div>
   );
@@ -291,7 +293,7 @@ function LaneItem({ item, pixels }: { item: Item; pixels: number }) {
       e.editItem((i) => ({ ...i, start, duration, clip }) as Item, 'trim');
     });
   };
-  const panel = { text: 'text', caption: 'captions', effect: 'effects' } as const;
+  const panel = { text: 'text', caption: 'captions', effect: 'effects', sticker: 'stickers' } as const;
   return (
     <div
       className={`item${selected ? ' on' : ''}`} style={{ left: item.start * pixels, width: Math.max(4, item.duration * pixels - 2) }}
@@ -299,19 +301,21 @@ function LaneItem({ item, pixels }: { item: Item; pixels: number }) {
       onDoubleClick={() => { if (item.type in panel) e.show(panel[item.type as keyof typeof panel]); }}
     >
       {media?.hasAudio && item.type !== 'overlay' && 'clip' in item && <Wave media={media} clip={item.clip} pixels={pixels} />}
-      <span className="item-label">{labelOf(item, media)}</span>
+      <span className="item-label">{labelOf(item, media, e)}</span>
+      {selected && <Diamonds keyframes={'keyframes' in item ? item.keyframes : 'clip' in item ? item.clip.keyframes : []} pixels={pixels} />}
       {selected && <Grips onStart={trim('start')} onEnd={trim('end')} />}
     </div>
   );
 }
-function labelOf(item: Item, media: Media | undefined): ReactNode {
+const Diamonds = ({ keyframes, pixels }: { keyframes: Keyframe[]; pixels: number }) => <>{keyframes.map((k) => <i key={k.time} className="diamond" style={{ left: k.time * pixels }} />)}</>;
+function labelOf(item: Item, media: Media | undefined, e?: Editor): ReactNode {
   switch (item.type) {
     case 'text': case 'caption': return item.text.replaceAll('\n', ' ') || '（空白）';
     case 'effect': return <><Wand2 size={13} />{EFFECTS[item.effectId]?.name}</>;
     case 'music': return <><Music2 size={13} />{media?.name}</>;
     case 'voice': return <><Mic size={13} />旁白</>;
     case 'overlay': return <><AudioLines size={13} />{media?.name}</>;
-    default: return '貼紙';
+    default: return <img src={STICKERS.find((s) => s.id === item.assetId)?.url ?? (media ? undefined : e?.thumbs.image(e.project.media[item.assetId.slice(6)], 0))} alt="貼紙" draggable={false} />;
   }
 }
 

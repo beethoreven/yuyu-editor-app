@@ -1,8 +1,10 @@
 import type { ProjectFolder } from '../core/autosave';
 import type { FileWriter } from '../engine/exporter';
+import type { ClaudeReply, CorrectionRequest } from '../core/correct';
+import type { SpeechModel, Token } from '../core/speech';
 import type { ByteSource } from '../engine/source';
 
-export type PickKind = 'visual' | 'audio' | 'subtitle';
+export type PickKind = 'visual' | 'image' | 'audio' | 'subtitle' | 'font' | 'lut' | 'bundle';
 export interface Picked { name: string; location: string }
 export interface StoredProject { id: string; text: string; cover?: Blob }
 export interface SavedFile { label: string; reveal?: () => void }
@@ -24,5 +26,29 @@ export interface Platform {
   open(projectId: string, location: string): Promise<ByteSource>;
   /** 使用者取消時回傳 undefined。 */
   saveVideo(name: string): Promise<{ writer: FileWriter; saved: SavedFile } | undefined>;
+  /** 整包匯出的備份檔。 */
+  saveBundle(name: string): Promise<{ writer: FileWriter; saved: SavedFile } | undefined>;
+  /** 把大檔案一段一段寫進專案資料夾。 */
+  place(id: string, name: string): Promise<FileWriter>;
   saveText(name: string, text: string): Promise<SavedFile | undefined>;
+  speech: Speech;
+  claude: Claude;
+  /** 使用者不同意時回傳 false。 */
+  askMicrophone(): Promise<boolean>;
+}
+
+export interface Speech {
+  installed(models: SpeechModel[]): Promise<string[]>;
+  download(model: SpeechModel, onProgress: (ratio: number) => void): Promise<void>;
+  cancelDownload(id: string): void;
+  remove(id: string): Promise<void>;
+  /** 聲音是 16kHz 單聲道，一段一段送，不必整支放在記憶體。 */
+  transcribe(model: SpeechModel, sound: AsyncIterable<Int16Array>, onProgress: (ratio: number) => void): Promise<Token[]>;
+  cancel(): void;
+}
+/** 金鑰只存在原生層，介面只知道有沒有填。 */
+export interface Claude {
+  hasKey(): Promise<boolean>;
+  setKey(key: string): Promise<void>;
+  ask(request: CorrectionRequest): Promise<ClaudeReply>;
 }

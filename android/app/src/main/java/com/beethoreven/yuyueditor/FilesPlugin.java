@@ -58,6 +58,7 @@ public class FilesPlugin extends Plugin {
 
     private static class Export {
         Uri uri;
+        File file;
         ParcelFileDescriptor descriptor;
         FileChannel channel;
     }
@@ -235,7 +236,7 @@ public class FilesPlugin extends Plugin {
     @PluginMethod
     public void pick(PluginCall call) {
         String kind = call.getString("kind", "visual");
-        String[] types = "audio".equals(kind) ? new String[] { "audio/*", "video/*" } : "subtitle".equals(kind) ? new String[] { "*/*" } : new String[] { "video/*", "image/*" };
+        String[] types = "audio".equals(kind) ? new String[] { "audio/*", "video/*" } : "image".equals(kind) ? new String[] { "image/*" } : "visual".equals(kind) ? new String[] { "video/*", "image/*" } : new String[] { "*/*" };
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(types.length == 1 ? types[0] : "*/*")
@@ -319,20 +320,37 @@ public class FilesPlugin extends Plugin {
     public void beginExport(PluginCall call) {
         attempt(call, () -> {
             ContentValues values = new ContentValues();
-            values.put(MediaStore.Video.Media.DISPLAY_NAME, call.getString("name"));
-            values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/yuyu-editor");
+            boolean video = "video".equals(call.getString("kind", "video"));
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, call.getString("name"));
+            values.put(MediaStore.MediaColumns.MIME_TYPE, video ? "video/mp4" : "application/zip");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, video ? Environment.DIRECTORY_MOVIES + "/yuyu-editor" : Environment.DIRECTORY_DOWNLOADS);
             // 寫完之前別的 App 看不到，相簿不會出現半支影片。
-            values.put(MediaStore.Video.Media.IS_PENDING, 1);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             ContentResolver resolver = getContext().getContentResolver();
             Export export = new Export();
-            export.uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-            if (export.uri == null) throw new IOException("無法在相簿建立影片");
+            export.uri = resolver.insert(
+                video ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) : MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                values
+            );
+            if (export.uri == null) throw new IOException("無法建立檔案");
             export.descriptor = resolver.openFileDescriptor(export.uri, "rw");
             export.channel = new FileOutputStream(export.descriptor.getFileDescriptor()).getChannel();
             int handle = next.getAndIncrement();
             exports.put(handle, export);
             awake(true);
+            call.resolve(new JSObject().put("handle", handle));
+        });
+    }
+
+    /** 匯入備份時把素材寫進專案資料夾，寫完才換成正式的檔名。 */
+    @PluginMethod
+    public void place(PluginCall call) {
+        attempt(call, () -> {
+            Export export = new Export();
+            export.file = inside(call.getString("id"), call.getString("name"));
+            export.channel = new FileOutputStream(export.file.getPath() + ".part").getChannel();
+            int handle = next.getAndIncrement();
+            exports.put(handle, export);
             call.resolve(new JSObject().put("handle", handle));
         });
     }
@@ -357,6 +375,13 @@ public class FilesPlugin extends Plugin {
             if (export == null) throw new IOException("輸出已經結束");
             ContentResolver resolver = getContext().getContentResolver();
             export.channel.close();
+            if (export.file != null) {
+                File part = new File(export.file.getPath() + ".part");
+                if (call.getBoolean("keep", false)) Files.move(part.toPath(), export.file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                else part.delete();
+                call.resolve();
+                return;
+            }
             export.descriptor.close();
             if (call.getBoolean("keep", false)) {
                 ContentValues values = new ContentValues();
@@ -402,6 +427,6 @@ public class FilesPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        for (Export export : exports.values()) getContext().getContentResolver().delete(export.uri, null, null);
+        for (Export export : exports.values()) if (export.uri != null) getContext().getContentResolver().delete(export.uri, null, null);
     }
 }

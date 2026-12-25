@@ -7,22 +7,25 @@
     "node": ">=26.15.1"
   },
   "dependencies": {
-    "@capacitor/android": "9.2.1",
-    "@capacitor/core": "9.2.1",
-    "gl-transitions": "3.9.0",
-    "lucide-react": "1.96.0",
-    "mediabunny": "1.66.8",
-    "opencc-js": "1.4.2",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "@anthropic-ai/sdk": "1.25.0"
   },
   "devDependencies": {
+    "@capacitor/android": "9.2.1",
     "@capacitor/cli": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@mediapipe/tasks-vision": "1.5.0",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.4.0",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
+    "gl-transitions": "3.9.0",
+    "lucide-react": "1.96.0",
+    "mediabunny": "1.66.8",
+    "opencc-js": "1.4.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.1.2",
     "vite": "8.4.6",
     "vitest": "5.1.2"
@@ -36,7 +39,7 @@
     "test": "vitest run",
     "build": "vite build",
     "start": "vite build && electron .",
-    "mac": "vite build && electron-builder --mac --x64 --arm64",
+    "mac": "native/build_mac.sh && vite build && electron-builder --mac --x64 --arm64",
     "apk": "android/build_app.sh"
   },
   "build": {
@@ -49,8 +52,8 @@
       "dist/app/**",
       "electron/main.mjs",
       "electron/files.mjs",
-      "electron/preload.cjs",
-      "!node_modules/**"
+      "electron/speech.mjs",
+      "electron/preload.cjs"
     ],
     "mac": {
       "target": [
@@ -72,9 +75,17 @@
         {
           "from": "build/zh_TW.lproj",
           "to": "zh_TW.lproj"
+        },
+        {
+          "from": "build/native/yuyu_speech-${arch}",
+          "to": "yuyu_speech"
         }
       ],
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "13.3",
+      "binaries": [
+        "Contents/Resources/yuyu_speech"
+      ]
     },
     "dmg": {
       "title": "yuyu-editor ${version}"

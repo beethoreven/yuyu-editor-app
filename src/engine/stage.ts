@@ -2,7 +2,9 @@ import type { Media, Micros, Project } from '../core/model';
 import { type Layer, type Scene, sceneAt } from '../core/scene';
 import { SECOND } from '../core/model';
 import { FrameReader, type MediaPool, type Picture } from './frames';
+import { needFont } from './fonts';
 import { Renderer } from './renderer';
+import { type StickerFrame, stickerAt } from './stickers';
 
 /** 取得某一刻需要的畫面並畫出來。 */
 export class Stage {
@@ -23,8 +25,13 @@ export class Stage {
     this.tick++;
     const scene = sceneAt(p, time);
     const pictures = new Map<string, Picture | undefined>();
-    await Promise.all(layersOf(scene).map(async (l) => pictures.set(l.key, await this.picture(p, l))));
-    this.renderer.draw(p, scene, pictures);
+    const stickers = new Map<string, StickerFrame | undefined>();
+    await Promise.all([
+      ...layersOf(scene).map(async (l) => pictures.set(l.key, await this.picture(p, l))),
+      ...scene.stickers.map(async (s) => stickers.set(s.key, await stickerAt(s.assetId, s.time, p, this.pool))),
+      ...scene.texts.map((t) => needFont(t.style.font)),
+    ]);
+    this.renderer.draw(p, scene, pictures, stickers);
     this.sweep();
   }
 

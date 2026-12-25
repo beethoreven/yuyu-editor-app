@@ -4,6 +4,7 @@ import type { Adjust, Project, Transform } from '../core/model';
 import type { Layer, Scene } from '../core/scene';
 import type { Picture } from './frames';
 import { EFFECTS, FILTERS, LUT_SIZE, bakeLut } from './looks';
+import { STICKER_SIZE, type StickerFrame } from './stickers';
 import { drawText } from './text';
 
 const HEAD = '#version 300 es\nprecision highp float;\nprecision highp sampler3D;\n';
@@ -117,7 +118,7 @@ export class Renderer {
     this.targets = [];
   }
 
-  draw(project: Project, scene: Scene, pictures: Map<string, Picture | undefined>): void {
+  draw(project: Project, scene: Scene, pictures: Map<string, Picture | undefined>, stickers: Map<string, StickerFrame | undefined> = new Map()): void {
     const { gl } = this;
     this.tick++;
     let main = this.target(0);
@@ -138,6 +139,12 @@ export class Renderer {
       main = out;
     }
     for (const layer of scene.overlays) this.layer(layer, pictures.get(layer.key), main, 0.4);
+    for (const s of scene.stickers) {
+      const frame = stickers.get(s.key);
+      if (!frame) continue;
+      const k = (STICKER_SIZE * Math.min(this.canvas.width, this.canvas.height)) / Math.max(frame.image.width, frame.image.height);
+      this.quad(s.key, frame.image, frame.stamp, frame.image.width * k, frame.image.height * k, s.transform, main);
+    }
     for (const text of scene.texts) {
       const picture = drawText(text, this.canvas.width, this.canvas.height);
       if (picture) this.quad(text.key, picture.canvas, picture.stamp, picture.canvas.width, picture.canvas.height, text.transform, main);
@@ -205,7 +212,8 @@ export class Renderer {
     gl.uniform1i(p.at('rotation'), picture?.rotation ?? 0);
     gl.uniform1i(p.at('flip'), t.flip ? 1 : 0);
     gl.uniform1i(p.at('transfer'), picture?.transfer === 'hlg' ? 1 : picture?.transfer === 'pq' ? 2 : 0);
-    gl.uniform1i(p.at('premultiplied'), picture ? 0 : 1);
+    // ImageBitmap 的顏色已經乘過透明度，影片格沒有。
+    gl.uniform1i(p.at('premultiplied'), !picture || picture.image instanceof ImageBitmap ? 1 : 0);
     gl.uniform1f(p.at('opacity'), t.opacity);
     for (const name of ADJUST) gl.uniform1f(p.at(name), layer?.clip.adjust[name] ?? 0);
     const filter = layer?.clip.filter;

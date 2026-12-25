@@ -98,6 +98,9 @@ export interface Project {
   items: Item[];
   captionStyle: TextStyle;
   captionPosition: { x: number; y: number };
+  /** 使用者自己匯入的字型和濾鏡，檔案放在專案資料夾。 */
+  fonts?: { family: string; name: string; location: string }[];
+  luts?: { id: string; name: string; location: string }[];
   cover?: { type: 'frame'; time: Micros } | { type: 'image'; mediaId: string };
 }
 

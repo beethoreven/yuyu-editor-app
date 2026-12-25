@@ -2,8 +2,11 @@ import { ImagePlus } from 'lucide-react';
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Project, Transform } from '../core/model';
 import { canvasSize, sceneAt } from '../core/scene';
+import { setKeyframe, transformAt } from '../core/keyframes';
+import { STICKER_SIZE } from '../engine/stickers';
 import { drawText } from '../engine/text';
 import * as act from './actions';
+import { animated } from './extraPanels';
 import { type Editor, useEditor, usePlaying, useTime } from './store';
 
 export function Preview({ full }: { full: boolean }) {
@@ -71,6 +74,12 @@ function boxes(p: Project, time: number, width: number, height: number): Box[] {
     const item = p.items.find((i) => i.type === 'overlay' && i.clip.id === l.key)!;
     out.push({ id: item.id, type: 'item', transform: l.transform, ...fit(l.clip.mediaId, 0.4) });
   }
+  for (const s of scene.stickers) {
+    const m = s.assetId.startsWith('media:') ? p.media[s.assetId.slice(6)] : undefined;
+    const [w, h] = m ? [m.width, m.height] : [1, 1];
+    const k = (STICKER_SIZE * Math.min(width, height)) / Math.max(w, h);
+    out.push({ id: s.key, type: 'item', transform: s.transform, width: w * k, height: h * k });
+  }
   for (const t of scene.texts) { const c = drawText(t, width, height)?.canvas; if (c) out.push({ id: t.key, type: 'item', transform: t.transform, width: c.width, height: c.height }); }
   return out;
 }
@@ -100,11 +109,17 @@ function Handles({ width, height }: { width: number; height: number }) {
   if (!box) return null;
   const item = e.item;
   const caption = item?.type === 'caption';
-  const base = (): Transform => (caption ? { ...box.transform } : item && 'transform' in item ? item.transform : e.clip!.transform);
+  const target = animated(e);
+  const local = target ? Math.max(0, time - target.start) : 0;
+  const base = (): Transform => (target ? transformAt(target.transform, target.keyframes, local) : { ...box.transform });
   const apply = (t: Transform) => {
     if (caption) e.edit((p) => ({ ...p, captionPosition: { x: t.x, y: t.y } }), 'move');
-    else if (item && 'transform' in item) e.editItem((i) => ({ ...i, transform: t }) as typeof i, 'move');
-    else e.editClip({ transform: t }, 'move');
+    else if (target?.keyframes.length) {
+      // 已經有關鍵影格時，移動就是改這個時間點的樣子。
+      const near = target.keyframes.find((k) => Math.abs(k.time - local) < 25_000)?.time ?? local;
+      const { flip: _, ...values } = t;
+      target.set({ keyframes: setKeyframe(target.keyframes, near, values) }, 'move');
+    } else target?.set({ transform: t }, 'move');
   };
   const stick = (v: number, size: number) => (Math.abs(v - 0.5) * size < 7 ? 0.5 : Math.min(1.3, Math.max(-0.3, v)));
   const begin = () => { start.current = { transform: base(), points: [...fingers.current.values()] }; };

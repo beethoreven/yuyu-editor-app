@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 export JAVA_HOME ANDROID_HOME YUYU_EDITOR_TARGET=probe
 npx vite build -c vite.probe.config.ts --logLevel warn
 npx cap copy android
+native/fetch.sh
 (cd android && ./gradlew --console=plain -q assembleDebug -Pprobe)
 version=$(node -p "require('./package.json').version")
 mkdir -p release

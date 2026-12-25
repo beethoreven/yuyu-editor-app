@@ -9,6 +9,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(FilesPlugin.class);
+        registerPlugin(SpeechPlugin.class);
+        registerPlugin(ClaudePlugin.class);
         super.onCreate(savedInstanceState);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override

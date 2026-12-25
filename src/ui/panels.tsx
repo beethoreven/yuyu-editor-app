@@ -1,4 +1,4 @@
-import { Check, Download, Merge, Plus, Scissors, Trash2, Upload } from 'lucide-react';
+import { AudioLines, Check, Download, Merge, Plus, RotateCcw, Scissors, Trash2, Upload } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type Adjust, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
@@ -8,12 +8,13 @@ import { TRANSITIONS } from '../engine/renderer';
 import * as act from './actions';
 import { Chips, Colors, Slider, Toggle, clock } from './controls';
 import { FilterThumbs } from './FilterThumbs';
+import { FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
 import { type PanelName, useEditor, useTime } from './store';
 import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
   more: '更多', speed: '速度', volume: '音量', filter: '濾鏡', adjust: '調色', animate: '動畫', transition: '轉場', text: '文字',
-  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式',
+  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格',
 };
 
 export function Panel() {
@@ -98,7 +99,7 @@ function Filter() {
     <>
       <FilterThumbs value={c.filter?.id} onChange={(id) => e.editClip({ filter: id ? { id, strength: c.filter?.strength ?? 0.8 } : undefined })} />
       {c.filter && <Slider label="強度" value={c.filter.strength} min={0} max={1} neutral={0.8} onChange={(strength) => e.editClip({ filter: { ...c.filter!, strength } }, 'filter')} onDone={e.settle} />}
-      <div className="row"><Compare without={(x) => ({ ...x, filter: undefined })} /><ApplyAll change={{ filter: c.filter }} /></div>
+      <div className="row"><Compare without={(x) => ({ ...x, filter: undefined })} /><ApplyAll change={{ filter: c.filter }} /><button className="button small" onClick={() => void act.importLut(e)}>匯入 .cube</button></div>
     </>
   );
 }
@@ -125,7 +126,7 @@ function Adjusting() {
 function Animate() {
   const e = useEditor();
   const [side, setSide] = useState<'animateIn' | 'animateOut' | 'animateLoop'>('animateIn');
-  const text = e.item?.type === 'text' ? e.item : undefined;
+  const text = e.item?.type === 'text' || e.item?.type === 'sticker' ? e.item : undefined;
   const target = text ?? e.clip;
   if (!target) return null;
   const length = text ? text.duration : clipDuration(e.clip!);
@@ -208,6 +209,7 @@ function Styling({ style, onChange }: { style: TextStyle; onChange(s: Partial<Te
           </button>
         ))}
       </div>
+      <FontPicker value={style.font} onChange={(font) => onChange({ font })} />
       <Slider label="大小" value={style.size} min={0.03} max={0.3} step={0.005} neutral={e.item?.type === 'text' ? 0.1 : 0.06} show={(v) => String(Math.round(v * 1000))} onChange={(size) => onChange({ size }, 'size')} onDone={e.settle} />
       <div className="line"><span>文字顏色</span><Colors label="文字顏色" value={style.color} onChange={(color) => onChange({ color }, 'color')} /></div>
       <div className="line"><span>外框顏色</span><Colors label="外框顏色" value={style.stroke?.color} onChange={(color) => onChange({ stroke: { color, width: style.stroke?.width || 0.08 } }, 'stroke')} /></div>
@@ -248,12 +250,13 @@ function CaptionList() {
   return (
     <>
       <div className="row">
-        <button className="button small primary" onClick={() => setFocus(act.addCaption(e))}><Plus size={17} />加一句</button>
+        <button className="button small primary" onClick={() => e.openDialog('recognize')}><AudioLines size={17} />自動產生</button>
+        <button className="button small" onClick={() => setFocus(act.addCaption(e))}><Plus size={17} />加一句</button>
         {!!list.length && <button className="button small" onClick={() => e.show('captionStyle')}>樣式</button>}
         <button className="button small" onClick={() => void act.importSrt(e)}><Upload size={16} />匯入 SRT</button>
         {!!list.length && <button className="button small" onClick={() => void act.exportSrt(e)}><Download size={16} />匯出</button>}
       </div>
-      {!list.length && <p className="note">把播放線移到要說話的地方，按「加一句」開始打字；已經有字幕檔的話，可以直接匯入。</p>}
+      {!list.length && <p className="note">「自動產生」會聽影片裡的聲音寫成字幕。也可以把播放線移到要的地方，按「加一句」自己打。</p>}
       <ol className="caption-list">
         {list.map((c) => (
           <li key={c.id} ref={c.id === current ? row : undefined} className={c.id === current ? 'on' : ''}>
@@ -268,6 +271,7 @@ function CaptionList() {
               }} />
             {focus === c.id && (
               <span className="caption-tools">
+                {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} title={`校正前：${c.original}`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c, c.original!)}><RotateCcw size={16} /></button>}
                 <button aria-label="從游標切開" title="從游標切開" onPointerDown={(x) => { x.preventDefault(); const box = x.currentTarget.closest('li')!.querySelector('textarea')!; act.splitCaption(e, c.id, box.selectionStart); }}><Scissors size={16} /></button>
                 <button aria-label="和下一句合併" title="和下一句合併" disabled={c === list.at(-1)} onClick={() => act.mergeCaption(e, c.id)}><Merge size={16} /></button>
                 <button aria-label="刪除這句" title="刪除這句" onClick={() => e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== c.id) }))}><Trash2 size={16} /></button>
@@ -332,5 +336,5 @@ function LayerPanel() {
 
 const BODIES: Record<NonNullable<PanelName>, () => ReactNode> = {
   more: More, speed: Speed, volume: Volume, filter: Filter, adjust: Adjusting, animate: Animate, transition: Transition, text: TextPanel,
-  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel,
+  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel,
 };

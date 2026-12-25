@@ -1,5 +1,6 @@
 import { AudioBufferSink } from 'mediabunny';
 import { type Clip, type Micros, type Project, SECOND } from '../core/model';
+import { SPEECH_RATE } from '../core/speech';
 import { clipDuration, layout, totalDuration } from '../core/timeline';
 import type { MediaPool } from './frames';
 import { Stretcher } from './stretch';
@@ -147,14 +148,31 @@ export class LiveAudio {
   dispose(): void { this.stop(); void this.ctx.close(); }
 }
 
-const RATE = 48000;
 /** 輸出用：一次算一小段，長影片也不會佔滿記憶體。 */
-export async function* renderAudio(pool: MediaPool, p: Project, seconds = 10): AsyncGenerator<AudioBuffer> {
+export async function* renderAudio(pool: MediaPool, p: Project, seconds = 10, channels = 2, RATE = 48000): AsyncGenerator<AudioBuffer> {
   const total = totalDuration(p);
   for (let from = 0; from < total; from += seconds * SECOND) {
     const to = Math.min(total, from + seconds * SECOND);
-    const ctx = new OfflineAudioContext(2, Math.max(1, Math.round(((to - from) / SECOND) * RATE)), RATE);
+    const ctx = new OfflineAudioContext(channels, Math.max(1, Math.round(((to - from) / SECOND) * RATE)), RATE);
     await schedule(ctx, ctx.destination, pool, p, from, to, 0);
     yield await ctx.startRendering();
+  }
+}
+
+/** 只留下會有人說話的聲音，音量拉回正常。時間和時間軸一致。 */
+export function speechOnly(p: Project): Project {
+  const plain = (c: Clip): Clip => ({ ...c, volume: 1, fadeIn: 0, fadeOut: 0 });
+  return { ...p, clips: p.clips.map(plain), items: p.items.filter((i) => i.type === 'voice') };
+}
+/** 取出 16kHz 單聲道的說話聲。 */
+export async function* extractSpeech(pool: MediaPool, p: Project, onProgress: (ratio: number) => void = () => {}): AsyncGenerator<Int16Array> {
+  const only = speechOnly(p);
+  const total = (totalDuration(only) / SECOND) * SPEECH_RATE;
+  let done = 0;
+  for await (const buffer of renderAudio(pool, only, 30, 1, SPEECH_RATE)) {
+    const data = buffer.getChannelData(0);
+    yield Int16Array.from(data, (v) => Math.max(-1, Math.min(1, v)) * 32767);
+    done += data.length;
+    onProgress(Math.min(1, done / total));
   }
 }

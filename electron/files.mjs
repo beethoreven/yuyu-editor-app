@@ -6,7 +6,11 @@ const AUDIO = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'mp4', 'mov'];
 const PICK = {
   visual: { name: '影片和照片', extensions: VISUAL },
   audio: { name: '聲音', extensions: AUDIO },
+  image: { name: '圖片', extensions: ['png', 'webp', 'jpg', 'jpeg', 'gif'] },
   subtitle: { name: '字幕', extensions: ['srt'] },
+  font: { name: '字型', extensions: ['ttf', 'otf', 'woff2'] },
+  bundle: { name: '備份檔', extensions: ['zip'] },
+  lut: { name: '濾鏡', extensions: ['cube'] },
 };
 
 /** 介面能碰到的檔案都經過這裡。只有使用者選過、或寫在專案檔裡的位置才讀得到。 */
@@ -103,16 +107,21 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
       return filePath;
     },
 
-    async 'export:begin'(name) {
-      const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: join(exportDir, name), filters: [{ name: '影片', extensions: ['mp4'] }] });
+    async 'export:begin'(name, extension = 'mp4') {
+      const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: join(exportDir, name), filters: [{ name: extension === 'mp4' ? '影片' : '備份檔', extensions: [extension] }] });
       if (canceled) return undefined;
-      const path = extname(filePath).toLowerCase() === '.mp4' ? filePath : `${filePath}.mp4`;
+      const path = extname(filePath).toLowerCase() === `.${extension}` ? filePath : `${filePath}.${extension}`;
       if (allowed.has(path) && [...handles.values()].some((h) => h.path === path)) throw new Error('這個檔案正在使用中');
       // 先寫到旁邊的暫存檔，完成才換過去，中途取消不會弄壞原本的檔案。
       const temp = `${path}.part`;
       const file = await open(temp, 'w');
       allowed.add(path);
       return { handle: register({ file, temp, path }), path };
+    },
+    async 'project:place'(id, name) {
+      const path = inside(id, name);
+      const temp = `${path}.part`;
+      return register({ file: await open(temp, 'w'), temp, path });
     },
     async 'export:write'(handle, at, data) {
       const { file } = need(handle);

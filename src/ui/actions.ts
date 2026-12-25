@@ -1,6 +1,10 @@
-import { type CaptionItem, type Item, type Micros, SECOND, defaultTextStyle, defaultTransform, newClip, newId } from '../core/model';
+import type { SoundAsset } from '../assets/catalog';
+import { parseCube } from '../core/cube';
+import { type CaptionItem, type Item, type Media, type Micros, SECOND, defaultTextStyle, defaultTransform, newClip, newId } from '../core/model';
 import { formatSrt, parseSrt } from '../core/srt';
 import { deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, removeClip, slotAt, splitAt, totalDuration } from '../core/timeline';
+import { addFont } from '../engine/fonts';
+import { FILTERS } from '../engine/looks';
 import { describeMedia, readAll } from '../engine/source';
 import type { Picked } from '../platform/platform';
 import type { Editor, PanelName } from './store';
@@ -65,6 +69,73 @@ export const addText = (e: Editor) => add(e, {
   style: { ...defaultTextStyle(), size: 0.1 }, transform: defaultTransform(), keyframes: [],
 }, 'text');
 export const addEffect = (e: Editor, effectId: string) => add(e, { id: newId(), type: 'effect', effectId, strength: 0.8, start: placeAt(e, 3 * SECOND), duration: 3 * SECOND }, 'effects');
+
+export const addSticker = (e: Editor, assetId: string) => add(e, {
+  id: newId(), type: 'sticker', assetId, start: placeAt(e, 3 * SECOND), duration: 3 * SECOND, transform: defaultTransform(), keyframes: [], animateIn: { id: 'zoom', duration: 0.3 * SECOND },
+}, e.panel);
+export const addOwnSticker = guard(async (e) => {
+  const [media] = await describe(e, await e.platform.pick('image', false));
+  if (!media) return;
+  e.edit((p) => ({ ...p, media: { ...p.media, [media.id]: media } }), 'own-sticker');
+  e.edit((p) => ({ ...p, items: [...p.items, { id: newId(), type: 'sticker', assetId: `media:${media.id}`, start: placeAt(e, 3 * SECOND), duration: 3 * SECOND, transform: defaultTransform(), keyframes: [] }] }), 'own-sticker');
+  e.settle();
+  e.select({ type: 'item', id: e.project.items.at(-1)!.id });
+});
+
+/** 把 App 產生的聲音存進專案資料夾，再放到時間軸上。 */
+async function addOwnSound(e: Editor, name: string, data: Blob, type: 'music' | 'voice', start: Micros, lead = 0): Promise<void> {
+  const taken = new Set(Object.values(e.project.media).map((m) => m.location));
+  const [base, extension] = [name.replace(/\.[^.]+$/, ''), name.split('.').at(-1)];
+  let file = name;
+  for (let i = 2; taken.has(`project:${file}`); i++) file = `${base} ${i}.${extension}`;
+  const location = await e.platform.store(e.id, file, data);
+  const bytes = await e.platform.open(e.id, location);
+  let media: Media;
+  try { media = { ...(await describeMedia(bytes, file, location)), kind: 'audio' }; } finally { bytes.close?.(); }
+  const clip = { ...newClip(media), in: Math.min(lead, Math.max(0, media.duration - SECOND / 10)) };
+  const item: Item = { id: newId(), type, start, duration: clip.out - clip.in, clip };
+  e.edit((p) => ({ ...p, media: { ...p.media, [media.id]: media }, items: [...p.items, item] }));
+  e.select({ type: 'item', id: item.id }, e.panel);
+}
+export const addVoice = guard((e, data: Blob, start: Micros, lead: Micros) => addOwnSound(e, `旁白.${data.type.includes('mp4') ? 'm4a' : 'webm'}`, data, 'voice', start, lead));
+export const addSound = guard(async (e, s: SoundAsset) => addOwnSound(e, `${s.name}.${s.url.split('.').at(-1)!.split('?')[0]}`, await (await fetch(s.url)).blob(), 'music', now(e)));
+
+async function importFile(e: Editor, kind: 'font' | 'lut'): Promise<{ name: string; location: string; data: ArrayBuffer } | undefined> {
+  const [file] = await e.platform.pick(kind, false);
+  if (!file) return undefined;
+  const bytes = await e.platform.open(e.id, file.location);
+  try {
+    const blob = await readAll(bytes);
+    return { name: file.name.replace(/\.[^.]+$/, ''), location: await e.platform.store(e.id, file.name, blob), data: await blob.arrayBuffer() };
+  } finally { bytes.close?.(); }
+}
+export async function importFont(e: Editor): Promise<string | undefined> {
+  try {
+    const f = await importFile(e, 'font');
+    if (!f) return undefined;
+    const family = `own-${newId()}`;
+    await addFont(family, f.data);
+    e.edit((p) => ({ ...p, fonts: [...(p.fonts ?? []), { family, name: f.name, location: f.location }] }));
+    return family;
+  } catch (x) { e.fail(x); return undefined; }
+}
+export const importLut = guard(async (e) => {
+  const f = await importFile(e, 'lut');
+  if (!f) return;
+  const id = `own-${newId()}`;
+  FILTERS[id] = { name: f.name, apply: parseCube(new TextDecoder().decode(f.data)) };
+  e.edit((p) => ({ ...p, luts: [...(p.luts ?? []), { id, name: f.name, location: f.location }] }));
+  if (e.clip) e.editClip({ filter: { id, strength: 1 } });
+});
+/** 開啟專案時把自己匯入的字型和濾鏡載回來。 */
+export async function loadOwnAssets(e: Editor): Promise<void> {
+  const read = async (location: string) => { const b = await e.platform.open(e.id, location); try { return await (await readAll(b)).arrayBuffer(); } finally { b.close?.(); } };
+  await Promise.all([
+    ...(e.project.fonts ?? []).map(async (f) => addFont(f.family, await read(f.location))),
+    ...(e.project.luts ?? []).map(async (l) => { FILTERS[l.id] = { name: l.name, apply: parseCube(new TextDecoder().decode(await read(l.location))) }; }),
+  ].map((job) => job.catch(e.fail)));
+  e.player?.refresh();
+}
 
 export const captions = (e: Editor): CaptionItem[] => e.project.items.filter((i): i is CaptionItem => i.type === 'caption').sort((a, b) => a.start - b.start);
 export function addCaption(e: Editor): string {

@@ -1,4 +1,5 @@
 import {
+  Diamond, Image, Mic, Smile, SwatchBook, VolumeOff,
   ArrowLeftToLine, ArrowRightToLine, Captions, CopyPlus, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Music2, Palette, PauseCircle, Ratio,
   Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2,
 } from 'lucide-react';
@@ -12,10 +13,15 @@ const open = (panel: PanelName) => ({ panel, run: (e: Editor) => e.show(e.panel 
 const EVERYTHING: Tool[] = [
   { name: '文字', icon: Type, run: act.addText, primary: true },
   { name: '字幕', icon: Captions, ...open('captions'), primary: true },
-  { name: '音樂', icon: Music2, run: (e) => void act.addMusic(e), primary: true },
+  { name: '音樂', icon: Music2, ...open('sounds'), primary: true },
+  { name: '貼紙', icon: Smile, ...open('stickers'), primary: true },
   { name: '特效', icon: Sparkles, ...open('effects'), primary: true },
-  { name: '畫中畫', icon: Layers, run: (e) => void act.addOverlay(e), primary: true },
-  { name: '比例', icon: Ratio, ...open('canvas'), primary: true },
+  { name: '畫中畫', icon: Layers, run: (e) => void act.addOverlay(e) },
+  { name: '比例', icon: Ratio, ...open('canvas') },
+  { name: '主題', icon: SwatchBook, ...open('themes') },
+  { name: '錄旁白', icon: Mic, ...open('record') },
+  { name: '剪掉安靜', icon: VolumeOff, run: (e) => e.openDialog('silence') },
+  { name: '設為封面', icon: Image, run: (e) => { const time = e.player?.time ?? 0; e.edit((p) => ({ ...p, cover: { type: 'frame', time } })); e.say('這一格會當作封面'); } },
 ];
 const split: Tool = { name: '分割', icon: Scissors, run: act.split, primary: true };
 const copy: Tool = { name: '複製', icon: CopyPlus, run: act.duplicate };
@@ -27,6 +33,7 @@ const LOOK: Tool[] = [
   { name: '調色', icon: SlidersHorizontal, ...open('adjust') },
   { name: '動畫', icon: Wand2, ...open('animate') },
 ];
+const keys: Tool = { name: '關鍵影格', icon: Diamond, ...open('keyframes') };
 const SHAPE: Tool[] = [
   { name: '左右翻轉', icon: FlipHorizontal2, run: (e) => e.editClip({ transform: { ...e.clip!.transform, flip: !e.clip!.transform.flip } }) },
   { name: '轉 90 度', icon: RotateCw, run: (e) => e.editClip({ transform: { ...e.clip!.transform, rotation: (Math.round(e.clip!.transform.rotation / 90) * 90 + 90) % 360 } }) },
@@ -46,14 +53,15 @@ export function toolsFor(e: Editor): Tool[] {
       { name: '刪右側', icon: ArrowRightToLine, run: act.trimRight, primary: true },
       ...LOOK, ...(video ? [speed] : []), ...(video && media.hasAudio ? [volume] : []),
       ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
-      ...SHAPE, copy, remove,
+      ...SHAPE, keys, copy, remove,
     ];
   }
   switch (e.item?.type) {
-    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, { ...copy, primary: true }, remove];
+    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, { ...keys, primary: true }, { ...copy, primary: true }, remove];
+    case 'sticker': return [{ ...LOOK[2], primary: true }, { ...keys, primary: true }, split, { ...copy, primary: true }, remove];
     case 'caption': return [{ name: '字幕清單', icon: Captions, ...open('captions'), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, split, remove];
     case 'effect': return [{ name: '特效', icon: Sparkles, ...open('effects'), primary: true }, split, { ...copy, primary: true }, remove];
-    case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, copy, remove];
+    case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, keys, copy, remove];
     case 'music': case 'voice': return [{ ...volume, primary: true }, split, { ...speed, primary: true }, { ...copy, primary: true }, remove];
     default: return [remove];
   }
