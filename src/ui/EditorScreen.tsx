@@ -47,6 +47,7 @@ function Screen({ onClose }: { onClose(): void }) {
       <Timeline />
       <Toolbar />
       <Panel />
+      {e.job && <div className="job" role="status"><i style={{ width: `${e.job.ratio * 100}%` }} /><span>{e.job.title}　{Math.round(e.job.ratio * 100)}%</span><button aria-label="取消處理" onClick={e.job.cancel}><X size={18} /></button></div>}
       {e.message && (
         <div className="toast" role="status">{e.message.text}{e.message.action && <button onClick={e.message.action.run}>{e.message.action.label}</button>}</div>
       )}

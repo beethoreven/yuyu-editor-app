@@ -1,5 +1,5 @@
 import {
-  Diamond, Image, Mic, Smile, SwatchBook, VolumeOff,
+  Crosshair, Diamond, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
   ArrowLeftToLine, ArrowRightToLine, Captions, CopyPlus, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Music2, Palette, PauseCircle, Ratio,
   Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2,
 } from 'lucide-react';
@@ -33,6 +33,9 @@ const LOOK: Tool[] = [
   { name: '調色', icon: SlidersHorizontal, ...open('adjust') },
   { name: '動畫', icon: Wand2, ...open('animate') },
 ];
+const beauty: Tool = { name: '美顏', icon: ScanFace, ...open('beauty') };
+const cut: Tool = { name: '去背', icon: UserRound, ...open('cutout') };
+const track: Tool = { name: '跟著目標', icon: Crosshair, run: (e) => void act.followTarget(e) };
 const keys: Tool = { name: '關鍵影格', icon: Diamond, ...open('keyframes') };
 const SHAPE: Tool[] = [
   { name: '左右翻轉', icon: FlipHorizontal2, run: (e) => e.editClip({ transform: { ...e.clip!.transform, flip: !e.clip!.transform.flip } }) },
@@ -51,17 +54,17 @@ export function toolsFor(e: Editor): Tool[] {
       split,
       { name: '刪左側', icon: ArrowLeftToLine, run: act.trimLeft, primary: true },
       { name: '刪右側', icon: ArrowRightToLine, run: act.trimRight, primary: true },
-      ...LOOK, ...(video ? [speed] : []), ...(video && media.hasAudio ? [volume] : []),
+      ...LOOK, beauty, cut, { name: '跟著人', icon: PersonStanding, run: (x: Editor) => void act.keepInFrame(x) }, ...(video ? [speed] : []), ...(video && media.hasAudio ? [volume] : []),
       ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
       ...SHAPE, keys, copy, remove,
     ];
   }
   switch (e.item?.type) {
-    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, { ...keys, primary: true }, { ...copy, primary: true }, remove];
-    case 'sticker': return [{ ...LOOK[2], primary: true }, { ...keys, primary: true }, split, { ...copy, primary: true }, remove];
+    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, track, { ...keys, primary: true }, { ...copy, primary: true }, remove];
+    case 'sticker': return [{ ...LOOK[2], primary: true }, track, { ...keys, primary: true }, split, { ...copy, primary: true }, remove];
     case 'caption': return [{ name: '字幕清單', icon: Captions, ...open('captions'), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, split, remove];
     case 'effect': return [{ name: '特效', icon: Sparkles, ...open('effects'), primary: true }, split, { ...copy, primary: true }, remove];
-    case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, keys, copy, remove];
+    case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, beauty, cut, track, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, keys, copy, remove];
     case 'music': case 'voice': return [{ ...volume, primary: true }, split, { ...speed, primary: true }, { ...copy, primary: true }, remove];
     default: return [remove];
   }

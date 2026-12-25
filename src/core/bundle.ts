@@ -7,8 +7,10 @@ interface Target { write(position: number, data: Uint8Array): Promise<void>; clo
 type Open = (location: string) => Promise<RandomReader & { close?(): void }>;
 
 const text = (value: string): RandomReader => { const data = new TextEncoder().encode(value); return { size: data.length, read: async (a, b) => data.subarray(a, b) }; };
+const clipsOf = (p: Project) => [...p.clips, ...p.items.flatMap((i) => ('clip' in i ? [i.clip] : []))];
 const used = (p: Project) => {
   const ids = new Set([...p.clips.map((c) => c.mediaId), ...p.items.flatMap((i) => ('clip' in i ? [i.clip.mediaId] : i.type === 'sticker' && i.assetId.startsWith('media:') ? [i.assetId.slice(6)] : []))]);
+  for (const c of clipsOf(p)) if (c.cutout?.imageId) ids.add(c.cutout.imageId);
   if (p.cover?.type === 'image') ids.add(p.cover.mediaId);
   return ids;
 };
@@ -36,6 +38,14 @@ export async function exportBundle(p: Project, open: Open, target: Target, onPro
     if (p.fonts) out.fonts = await Promise.all(p.fonts.map(async (f) => ({ ...f })));
     for (const f of out.fonts ?? []) f.location = await add(f.location, f.location.replace('project:', ''));
     if (p.luts) { out.luts = p.luts.map((l) => ({ ...l })); for (const l of out.luts) l.location = await add(l.location, l.location.replace('project:', '')); }
+    const moved = new Map<string, string>();
+    for (const c of clipsOf(p)) if (c.beauty) moved.set(c.beauty.location, await add(c.beauty.location, c.beauty.location.replace('project:', '')));
+    for (const c of clipsOf(p)) if (c.cutout) moved.set(c.cutout.location, await add(c.cutout.location, c.cutout.location.replace('project:', '')));
+    const swap = <T extends (typeof p.clips)[number]>(c: T): T => ({
+      ...c, ...(c.cutout && { cutout: { ...c.cutout, location: moved.get(c.cutout.location)! } }), ...(c.beauty && { beauty: { ...c.beauty, location: moved.get(c.beauty.location)! } }),
+    });
+    out.clips = p.clips.map(swap);
+    out.items = p.items.map((i) => ('clip' in i ? { ...i, clip: swap(i.clip) } : i));
     await zip.add(PROJECT_FILE, text(serializeProject(out)));
     await zip.finish();
     await target.close();

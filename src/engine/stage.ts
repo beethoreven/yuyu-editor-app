@@ -1,3 +1,4 @@
+import { type Face, type FaceTrack, facesAt } from '../core/face';
 import type { Media, Micros, Project } from '../core/model';
 import { type Layer, type Scene, sceneAt } from '../core/scene';
 import { SECOND } from '../core/model';
@@ -28,10 +29,18 @@ export class Stage {
     const stickers = new Map<string, StickerFrame | undefined>();
     await Promise.all([
       ...layersOf(scene).map(async (l) => pictures.set(l.key, await this.picture(p, l))),
+      ...layersOf(scene).filter((l) => l.clip.cutout).map(async (l) => pictures.set(`${l.key}:matte`, await this.matte(p, l))),
+      ...layersOf(scene).filter((l) => l.clip.cutout?.mode === 'image').map(async (l) => pictures.set(`${l.key}:back`, await this.back(p, l))),
       ...scene.stickers.map(async (s) => stickers.set(s.key, await stickerAt(s.assetId, s.time, p, this.pool))),
       ...scene.texts.map((t) => needFont(t.style.font)),
     ]);
-    this.renderer.draw(p, scene, pictures, stickers);
+    const faces = new Map<string, Face[]>();
+    await Promise.all(layersOf(scene).map(async (l) => {
+      const b = l.clip.beauty;
+      const track = b && await this.track(b.location, p);
+      if (track) faces.set(l.key, facesAt(track, p.media[l.clip.mediaId]?.kind === 'image' ? 0 : l.source));
+    }));
+    this.renderer.draw(p, scene, pictures, stickers, faces);
     this.sweep();
   }
 
@@ -41,18 +50,40 @@ export class Stage {
       if (!this.readers.has(l.key)) void this.picture(p, l).catch(() => {});
   }
 
+  private tracks = new Map<string, Promise<FaceTrack | undefined>>();
+  private track(location: string, p: Project): Promise<FaceTrack | undefined> {
+    let wait = this.tracks.get(location);
+    if (!wait) {
+      const any = Object.values(p.media)[0];
+      wait = this.pool.text({ ...any, id: location, location }).then((t) => JSON.parse(t) as FaceTrack).catch((e) => { if (this.strict) throw e; return undefined; });
+      this.tracks.set(location, wait);
+    }
+    return wait;
+  }
+  private matte(p: Project, l: Layer): Promise<Picture | undefined> {
+    const { location, from } = l.clip.cutout!;
+    const still = location.endsWith('.png');
+    const media: Media = { ...p.media[l.clip.mediaId], id: `matte:${location}`, location, kind: still ? 'image' : 'video', duration: 0 };
+    return this.read(`${l.key}:matte`, media, still ? 0 : Math.max(0, l.source - from), l.direction);
+  }
+  private back(p: Project, l: Layer): Promise<Picture | undefined> {
+    const media = p.media[l.clip.cutout!.imageId ?? ''];
+    return media ? this.read(`${l.key}:back`, media, 0, 1) : Promise.resolve(undefined);
+  }
   private async picture(p: Project, l: Layer): Promise<Picture | undefined> {
     const media: Media | undefined = p.media[l.clip.mediaId];
-    if (!media) return undefined;
-    let entry = this.readers.get(l.key);
+    return media && this.read(l.key, media, l.source, l.direction);
+  }
+  private async read(key: string, media: Media, time: Micros, direction: 1 | -1): Promise<Picture | undefined> {
+    let entry = this.readers.get(key);
     if (!entry || entry.location !== media.location) {
       entry?.reader.close();
       entry = { reader: new FrameReader(this.pool, media), location: media.location, used: 0 };
-      this.readers.set(l.key, entry);
+      this.readers.set(key, entry);
     }
     entry.used = this.tick;
     try {
-      const picture = await entry.reader.at(l.source, l.direction);
+      const picture = await entry.reader.at(time, direction);
       if (this.broken.delete(media.id)) this.onBroken();
       return picture;
     } catch (e) {

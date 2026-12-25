@@ -11,7 +11,7 @@ import { Thumbs } from './thumbs';
 export type Selection = { type: 'clip' | 'item' | 'transition'; id: string } | undefined;
 export type DialogName = 'export' | 'recognize' | 'silence' | undefined;
 export type PanelName =
-  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | undefined;
+  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | undefined;
 
 /** 一個開著的專案：內容、復原紀錄、選取、播放器和自動儲存。 */
 export class Editor {
@@ -24,6 +24,8 @@ export class Editor {
   panel: PanelName;
   dialog: DialogName;
   message: { text: string; action?: { label: string; run(): void } } | undefined;
+  /** 背景處理，一次一件。 */
+  job: { title: string; ratio: number; cancel(): void } | undefined;
   private version = 0;
   private listeners = new Set<() => void>();
   private messageTimer: ReturnType<typeof setTimeout> | undefined;
@@ -93,6 +95,18 @@ export class Editor {
   editItem = (change: (i: Item) => Item, tag?: string, id = this.selection?.id): void =>
     this.edit((p) => ({ ...p, items: p.items.map((i) => (i.id === id ? change(i) : i)) }), tag);
 
+  /** 在背景跑一件費時的工作；使用者取消時安靜結束。 */
+  work = async (title: string, run: (progress: (r: number) => void, signal: AbortSignal) => Promise<void>): Promise<void> => {
+    if (this.job) { this.say('還有一件工作在處理，等它做完再試'); return; }
+    const control = new AbortController();
+    this.job = { title, ratio: 0, cancel: () => control.abort() };
+    this.emit();
+    let shown = 0;
+    try {
+      await run((ratio) => { const now = performance.now(); if (this.job && now - shown > 150) { shown = now; this.job = { ...this.job, ratio }; this.emit(); } }, control.signal);
+    } catch (e) { if (!control.signal.aborted) this.fail(e); } finally { this.job = undefined; this.emit(); }
+  };
+
   say = (text: string, action?: { label: string; run(): void }): void => {
     clearTimeout(this.messageTimer);
     this.message = { text, action };
@@ -103,6 +117,7 @@ export class Editor {
 
   flush = async (): Promise<void> => { await this.saver.flush(); };
   async close(): Promise<void> {
+    this.job?.cancel();
     await this.flush();
     clearTimeout(this.messageTimer);
     this.thumbs.dispose();

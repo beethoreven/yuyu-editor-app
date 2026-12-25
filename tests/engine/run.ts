@@ -9,6 +9,9 @@ import { EFFECTS, FILTERS } from '../../src/engine/looks';
 import { Renderer, TRANSITIONS } from '../../src/engine/renderer';
 import { describeMedia } from '../../src/engine/source';
 import { Stage } from '../../src/engine/stage';
+import { PLAIN } from '../../src/core/face';
+import { findFaces } from '../../src/engine/faces';
+import { follow, keepPerson, makeMatte } from '../../src/engine/vision';
 
 const host = (window as any).probeHost;
 const report: Record<string, any> = {};
@@ -114,6 +117,45 @@ const steps: Record<string, (arg?: string) => Promise<unknown>> = {
     before.dispose(); after.dispose(); checkPool.dispose();
     gaps.sort((a, b) => a - b);
     return { colorGap: { median: gaps[gaps.length >> 1], p90: gaps[Math.floor(gaps.length * 0.9)], max: gaps.at(-1) }, timeline: totalDuration(p) / SECOND, seconds: Number(seconds.toFixed(1)), MB: Number((size / 1e6).toFixed(1)) };
+  },
+  /** 去背的遮罩、每種效果，以及讓畫面跟著人走。 */
+  async vision() {
+    const base = await build('person.mp4');
+    const media = Object.values(base.media)[0];
+    const started = performance.now();
+    const blob = await makeMatte(pool, media, 0, media.duration, () => host.alive(), new AbortController().signal);
+    const seconds = (performance.now() - started) / 1000;
+    const matte = { size: blob.size, read: async (a: number, b: number) => new Uint8Array(await blob.slice(a, b).arrayBuffer()) };
+    const withMatte = new MediaPool(async (m) => (m.location === 'project:m.mp4' ? matte : source(jobs.get(m.name))));
+    const stage = new Stage(new OffscreenCanvas(640, 360), withMatte, true);
+    const sheet = new OffscreenCanvas(640 * 3, 360 * 3);
+    const pen = sheet.getContext('2d')!;
+    const points: Record<string, number[][]> = {};
+    const modes = ['none', 'remove', 'color', 'blur', 'dim', 'mono', 'outline'] as const;
+    for (const [i, mode] of modes.entries()) {
+      const p = { ...updateClip(base, base.clips[0].id, mode === 'none' ? {} : { cutout: { location: 'project:m.mp4', from: 0, to: media.duration, mode, color: '#ff00ff', edge: 0 } }), canvas: { ...base.canvas, background: { type: 'color' as const, color: '#0000ff' } } };
+      await stage.render(p, 2 * SECOND);
+      points[mode] = [pixel(stage.renderer, 0.5, 0.45), pixel(stage.renderer, 0.05, 0.1)];
+      pen.drawImage(stage.renderer.canvas as OffscreenCanvas, (i % 3) * 640, Math.floor(i / 3) * 360);
+      host.alive();
+    }
+    const faces = await findFaces(pool, media, 0, media.duration, () => host.alive(), new AbortController().signal);
+    const json = new TextEncoder().encode(JSON.stringify(faces));
+    const facePool = new MediaPool(async (m) => (m.location === 'project:f.json' ? { size: json.length, read: async (a: number, b: number) => json.slice(a, b) } : source(jobs.get(m.name))));
+    const pretty = new Stage(new OffscreenCanvas(1280, 720), facePool, true);
+    const looks = { 原圖: PLAIN, 膚質: { ...PLAIN, white: 0.6, smooth: 1, rosy: 0.6 }, 臉型: { ...PLAIN, slim: 1, jaw: 0.8, eyes: 1, mouth: -0.6 } };
+    const beautySheet = new OffscreenCanvas(420 * 3, 420);
+    for (const [i, values] of Object.values(looks).entries()) {
+      await pretty.render(updateClip(base, base.clips[0].id, { beauty: { ...values, location: 'project:f.json', from: 0, to: media.duration } }), 2 * SECOND);
+      beautySheet.getContext('2d')!.drawImage(pretty.renderer.canvas as OffscreenCanvas, 430, 0, 420, 420, i * 420, 0, 420, 420);
+    }
+    pretty.dispose();
+    await png(beautySheet, 'beauty.png');
+    stage.dispose();
+    await png(sheet, 'cutout.png');
+    const kept = await keepPerson(pool, media, base.clips[0], 9 / 16, () => host.alive(), new AbortController().signal);
+    const path = await follow(pool, media, base.clips[0], { x: 0.27, y: 0.4 }, 0, 3.5 * SECOND, () => host.alive(), new AbortController().signal);
+    return { seconds, KB: blob.size / 1000, points, kept: kept && { scale: kept.scale, x: kept.keyframes.map((k) => [k.time / SECOND, Number(k.values.x!.toFixed(2))]) }, track: { count: path.length, moved: path.at(-1)!.x - path[0].x, expected: (580 * 3.5) / 4 / 1280, y: path.at(-1)!.y - path[0].y } };
   },
   /** 440Hz 的聲音加速兩倍：保持音調要還是 440，不保持就變 880；分段計算的接縫不能有爆音。 */
   async sound() {

@@ -1,13 +1,14 @@
 import { ChevronLeft, ChevronRight, ImagePlus, Mic, Play, Plus, Square } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { FONTS, SOUNDS, STICKERS } from '../assets/catalog';
+import { BEAUTY, type BeautyKey, NATURAL, PLAIN } from '../core/face';
 import { setKeyframe, transformAt } from '../core/keyframes';
-import { type Item, type Keyframe, SECOND, type Transform, newClip, newId } from '../core/model';
+import { CUTOUT_MODES, type Cutout, type Item, type Keyframe, SECOND, type Transform, newClip, newId } from '../core/model';
 import { THEMES, applyTheme } from '../core/themes';
 import { totalDuration } from '../core/timeline';
 import { needFont } from '../engine/fonts';
 import * as act from './actions';
-import { Chips, clock } from './controls';
+import { Chips, Colors, Slider, clock } from './controls';
 import { type Editor, useEditor, usePlaying, useTime } from './store';
 
 export function StickerPanel() {
@@ -138,5 +139,61 @@ export function FontPicker({ value, onChange }: { value: string; onChange(family
       {[...FONTS, ...(e.project.fonts ?? [])].map((f) => <button key={f.family} role="radio" aria-checked={f.family === value} className={f.family === value ? 'chip on' : 'chip'} style={{ fontFamily: `"${f.family}"` }} onClick={() => onChange(f.family)}>{f.name}</button>)}
       <button className="chip" onClick={() => void act.importFont(e).then((family) => family && onChange(family))}><Plus size={15} />匯入</button>
     </div>
+  );
+}
+
+export function CutoutPanel() {
+  const e = useEditor();
+  const c = e.clip?.cutout;
+  if (!c || act.needsMatte(e)) return (
+    <>
+      <p className="note">會找出畫面裡的人，把背景拿掉或換掉。長的影片要等一下，處理時可以繼續做別的。</p>
+      <div className="row"><button className="button primary" disabled={!!e.job} onClick={() => void act.cutout(e)}>{e.job ? '處理中' : c ? '片段變長了，重新去背' : '開始去背'}</button></div>
+    </>
+  );
+  const set = (change: Partial<Cutout>, tag?: string) => e.editClip({ cutout: { ...c, ...change } }, tag);
+  return (
+    <>
+      <Chips label="去背效果" value={c.mode} options={Object.entries(CUTOUT_MODES).map(([value, name]) => ({ value: value as Cutout['mode'], name }))} onChange={(mode) => (mode === 'image' && !c.imageId ? void act.pickCutoutImage(e) : set({ mode }))} />
+      {(c.mode === 'color' || c.mode === 'outline') && <Colors label="顏色" value={c.color} onChange={(color) => set({ color }, 'cutout-color')} />}
+      {c.mode === 'image' && <button className="button small" onClick={() => void act.pickCutoutImage(e)}>換一張圖片</button>}
+      {c.mode === 'remove' && e.selection?.type === 'clip' && <p className="note">露出來的地方是「比例」裡設定的背景。</p>}
+      <Slider label="邊緣" value={c.edge} min={-1} max={1} neutral={0} onChange={(edge) => set({ edge }, 'cutout-edge')} onDone={e.settle} />
+      <div className="row"><button className="button small" onClick={() => e.editClip({ cutout: undefined })}>取消去背</button></div>
+    </>
+  );
+}
+
+const PRESETS = 'beauty-presets';
+type Preset = { name: string; values: Record<BeautyKey, number> };
+const presets = (): Preset[] => { try { return JSON.parse(localStorage.getItem(PRESETS) ?? '[]'); } catch { return []; } };
+export function BeautyPanel({ compare }: { compare: ReactNode }) {
+  const e = useEditor();
+  const [group, setGroup] = useState<'膚質' | '臉型' | '五官'>('膚質');
+  const [own, setOwn] = useState(presets);
+  const b = e.clip?.beauty;
+  if (!b || act.needsFaces(e)) return (
+    <>
+      <p className="note">會先找出畫面裡的臉，之後就能即時調整。</p>
+      <div className="row"><button className="button primary" disabled={!!e.job} onClick={() => void act.beautify(e)}>{e.job ? '處理中' : b ? '片段變長了，重新找臉' : '開始'}</button></div>
+    </>
+  );
+  const set = (change: Partial<Record<BeautyKey, number>>, tag?: string) => e.editClip({ beauty: { ...b, ...change } }, tag);
+  const save = (list: Preset[]) => { setOwn(list); localStorage.setItem(PRESETS, JSON.stringify(list)); };
+  const values = Object.fromEntries(Object.keys(PLAIN).map((k) => [k, b[k as BeautyKey]])) as Record<BeautyKey, number>;
+  return (
+    <>
+      <div className="row">
+        <button className="button small" onClick={() => set(NATURAL)}>自然</button>
+        {own.map((p) => <button key={p.name} className="button small" onClick={() => set(p.values)}>{p.name}</button>)}
+        <button className="button small" onClick={() => save([...own, { name: `我的 ${own.length + 1}`, values }])}><Plus size={16} />存成預設</button>
+        {!!own.length && <button className="button small" onClick={() => save(own.slice(0, -1))}>刪掉最後一個預設</button>}
+      </div>
+      <Chips label="美顏分類" value={group} options={(['膚質', '臉型', '五官'] as const).map((g) => ({ value: g, name: g }))} onChange={setGroup} />
+      {(Object.keys(BEAUTY) as BeautyKey[]).filter((k) => BEAUTY[k].group === group).map((k) => (
+        <Slider key={k} label={BEAUTY[k].name} value={b[k]} min={BEAUTY[k].both ? -1 : 0} max={1} neutral={0} onChange={(v) => set({ [k]: v }, `beauty-${k}`)} onDone={e.settle} />
+      ))}
+      <div className="row">{compare}<button className="button small" onClick={() => set(PLAIN)}>全部重設</button><button className="button small" onClick={() => e.editClip({ beauty: undefined })}>取消美顏</button></div>
+    </>
   );
 }

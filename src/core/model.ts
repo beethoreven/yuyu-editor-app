@@ -1,3 +1,5 @@
+import type { Beauty } from './face';
+
 /** 所有時間都是整數微秒，和 WebCodecs 的時間戳同一個單位。 */
 export type Micros = number;
 export const SECOND = 1_000_000;
@@ -38,6 +40,17 @@ export interface Adjust {
   tint: number; sharpness: number; highlights: number; shadows: number; vignette: number;
 }
 
+/** 去背：location 是算好的人像遮罩，對應素材從 from 開始的那一段。 */
+export interface Cutout {
+  location: string; from: Micros; to: Micros;
+  mode: 'remove' | 'color' | 'image' | 'blur' | 'dim' | 'mono' | 'outline';
+  color: string;
+  imageId?: string;
+  /** 邊緣往內縮或往外擴。 */
+  edge: number;
+}
+export const CUTOUT_MODES: Record<Cutout['mode'], string> = { remove: '去掉背景', color: '換成顏色', image: '換成圖片', blur: '背景模糊', dim: '背景變暗', mono: '背景黑白', outline: '人像描邊' };
+
 export interface Sound { volume: number; muted: boolean; fadeIn: Micros; fadeOut: Micros }
 
 export interface Clip extends Sound {
@@ -57,6 +70,8 @@ export interface Clip extends Sound {
   animateOut?: Motion;
   filter?: { id: string; strength: number };
   adjust: Partial<Adjust>;
+  cutout?: Cutout;
+  beauty?: Beauty;
   /** 接到下一個片段的轉場。兩段會重疊這麼長的時間。 */
   transition?: Motion;
 }

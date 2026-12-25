@@ -1,6 +1,7 @@
 import transitions from 'gl-transitions/gl-transitions.json';
 import type { Transition } from 'gl-transitions';
-import type { Adjust, Project, Transform } from '../core/model';
+import { type Face, MAX_FACES, warps } from '../core/face';
+import type { Adjust, Cutout, Project, Transform } from '../core/model';
 import type { Layer, Scene } from '../core/scene';
 import type { Picture } from './frames';
 import { EFFECTS, FILTERS, LUT_SIZE, bakeLut } from './looks';
@@ -9,19 +10,22 @@ import { drawText } from './text';
 
 const HEAD = '#version 300 es\nprecision highp float;\nprecision highp sampler3D;\n';
 const LAYER_VERTEX = `${HEAD}
-uniform mat3 matrix; uniform int rotation; uniform bool flip; out vec2 uv; out vec2 local;
+uniform mat3 matrix; uniform bool flip; out vec2 local; out vec2 shown;
 void main() {
   vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   gl_Position = vec4((matrix * vec3(p - 0.5, 1)).xy, 0, 1);
   local = p;
   if (flip) p.x = 1.0 - p.x;
-  uv = rotation == 90 ? vec2(p.y, 1.0 - p.x) : rotation == 180 ? 1.0 - p : rotation == 270 ? vec2(1.0 - p.y, p.x) : p;
+  shown = p;
 }`;
 const LAYER_FRAGMENT = `${HEAD}
 uniform sampler2D image; uniform sampler3D lut; uniform int transfer; uniform bool premultiplied;
 uniform float opacity, lutStrength;
 uniform float brightness, contrast, saturation, exposure, temperature, tint, sharpness, highlights, shadows, vignette;
-in vec2 uv; in vec2 local; out vec4 color;
+in vec2 local; in vec2 shown; out vec4 color;
+uniform int rotation, warpCount, faceCount; uniform vec4 warpA[24]; uniform vec2 warpB[24];
+uniform vec4 faceA[3], faceB[3], faceC[3]; uniform float faceAngle[3], skinWhite, skinSmooth, skinRosy;
+uniform sampler2D matte, back; uniform int cutout; uniform vec3 cutoutColor; uniform float cutoutEdge, imageRatio, backRatio;
 const vec3 W = vec3(0.2126, 0.7152, 0.0722);
 
 vec3 hlgToNits(vec3 e) {
@@ -56,8 +60,62 @@ vec4 read(vec2 p) {
   if (premultiplied && c.a > 0.0) c.rgb /= c.a;
   return c;
 }
+/** 顯示方向的座標換成素材原始方向的座標。 */
+vec2 spot(vec2 p) { return rotation == 90 ? vec2(p.y, 1.0 - p.x) : rotation == 180 ? 1.0 - p : rotation == 270 ? vec2(1.0 - p.y, p.x) : p; }
+vec2 warped(vec2 p) {
+  vec2 k = vec2(imageRatio, 1.0);
+  vec2 moved = vec2(0.0);
+  for (int i = 0; i < warpCount; i++) {
+    vec2 d = (p - warpA[i].xy) * k;
+    float t = 1.0 - clamp(length(d) / warpA[i].z, 0.0, 1.0);
+    t = t * t * (3.0 - 2.0 * t);
+    moved -= (d * warpA[i].w + warpB[i] * k) * t;
+  }
+  return p + moved / k;
+}
+float ellipse(vec2 p, vec2 c, vec2 r, float angle) {
+  vec2 d = (p - c) * vec2(imageRatio, 1.0);
+  float s = sin(-angle), o = cos(-angle);
+  return length(vec2(d.x * o + d.y * s, -d.x * s + d.y * o) / r);
+}
+/** 臉的範圍，扣掉眼睛和嘴巴，五官才不會被磨糊。 */
+float skinAt(vec2 p, vec3 c) {
+  float m = 0.0;
+  for (int i = 0; i < faceCount; i++) {
+    float f = 1.0 - smoothstep(0.85, 1.12, ellipse(p, faceA[i].xy, faceA[i].zw, faceAngle[i]));
+    f *= smoothstep(0.8, 1.2, ellipse(p, faceB[i].xy, vec2(faceC[i].z * 0.75, faceC[i].z * 0.5), faceAngle[i]));
+    f *= smoothstep(0.8, 1.2, ellipse(p, faceB[i].zw, vec2(faceC[i].z * 0.75, faceC[i].z * 0.5), faceAngle[i]));
+    f *= smoothstep(0.8, 1.2, ellipse(p, faceC[i].xy, vec2(faceC[i].w * 0.6, faceC[i].w * 0.35), faceAngle[i]));
+    m = max(m, f);
+  }
+  float warm = smoothstep(-0.02, 0.06, c.r - c.b) * smoothstep(0.12, 0.28, c.r);
+  return m * warm;
+}
 void main() {
+  vec2 at = warpCount > 0 ? warped(shown) : shown;
+  vec2 uv = spot(at);
   vec4 c = read(uv);
+  if (faceCount > 0 && (skinSmooth > 0.0 || skinWhite > 0.0 || skinRosy > 0.0)) {
+    float skin = skinAt(at, c.rgb);
+    if (skin > 0.001) {
+      vec3 s = vec3(0.0);
+      float w = 0.0;
+      if (skinSmooth > 0.0) {
+        float r = faceA[0].z * 0.022;
+        for (int y = -4; y <= 4; y++) for (int x = -4; x <= 4; x++) {
+          vec3 n = read(spot(at + vec2(float(x) / imageRatio, float(y)) * r)).rgb;
+          vec3 d = n - c.rgb;
+          float g = exp(-float(x * x + y * y) / 14.0) * exp(-dot(d, d) * 70.0);
+          s += n * g;
+          w += g;
+        }
+        // 留一點原本的細節，皮膚才不會像塑膠。
+        c.rgb = mix(c.rgb, mix(s / w, c.rgb, 0.18), skin * skinSmooth);
+      }
+      c.rgb = mix(c.rgb, 1.0 - pow(1.0 - clamp(c.rgb, 0.0, 1.0), vec3(1.35)), skin * skinWhite * 0.8);
+      c.rgb = mix(c.rgb, clamp(c.rgb * vec3(1.05, 0.965, 0.985) + vec3(0.015, 0.0, 0.005), 0.0, 1.0), skin * skinRosy * 1.4);
+    }
+  }
   if (sharpness > 0.0) {
     vec2 px = 1.0 / vec2(textureSize(image, 0));
     vec3 around = read(uv + vec2(px.x, 0)).rgb + read(uv - vec2(px.x, 0)).rgb + read(uv + vec2(0, px.y)).rgb + read(uv - vec2(0, px.y)).rgb;
@@ -75,6 +133,39 @@ void main() {
   v *= 1.0 - max(vignette, 0.0) * smoothstep(0.35, 0.85, distance(local, vec2(0.5)));
   v = clamp(v, 0.0, 1.0);
   if (lutStrength > 0.0) v = mix(v, texture(lut, v * ${(LUT_SIZE - 1) / LUT_SIZE} + ${0.5 / LUT_SIZE}).rgb, lutStrength);
+  if (cutout > 0) {
+    float raw = texture(matte, shown).r;
+    float m = smoothstep(0.45 - cutoutEdge * 0.35, 0.78 - cutoutEdge * 0.35, raw);
+    if (cutout == 1) c.a *= m;
+    if (cutout == 2) v = mix(cutoutColor, v, m);
+    if (cutout == 3) {
+      // 圖片填滿整個畫面，比例不同時裁掉多的部分。
+      vec2 k = imageRatio > backRatio ? vec2(1.0, backRatio / imageRatio) : vec2(imageRatio / backRatio, 1.0);
+      v = mix(texture(back, (local - 0.5) * k + 0.5).rgb, v, m);
+    }
+    if (cutout == 4) {
+      vec3 s = vec3(0.0);
+      float w = 0.001;
+      for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) {
+        vec2 o = vec2(x, y) * 0.012 * vec2(1.0, imageRatio);
+        // 只取背景的顏色，人像才不會在邊緣暈開。
+        float g = 1.0 - texture(matte, clamp(shown + o, 0.0, 1.0)).r + 0.02;
+        s += textureLod(image, spot(clamp(shown + o, 0.0, 1.0)), 4.0).rgb * g;
+        w += g;
+      }
+      vec3 soft = s / w;
+      if (transfer == 1) soft = toSdr(hlgToNits(soft));
+      if (transfer == 2) soft = toSdr(pqToNits(soft));
+      v = mix(soft, v, m);
+    }
+    if (cutout == 5) v *= mix(0.28, 1.0, m);
+    if (cutout == 6) v = mix(vec3(dot(v, W)), v, m);
+    if (cutout == 7) {
+      float near = 0.0;
+      for (int i = 0; i < 16; i++) { float t = float(i) * 0.3927; near = max(near, texture(matte, shown + vec2(cos(t), sin(t) * imageRatio) * 0.012).r); }
+      v = mix(v, cutoutColor, smoothstep(0.45, 0.65, near) * (1.0 - m));
+    }
+  }
   float a = c.a * opacity;
   color = vec4(v * a, a);
 }`;
@@ -90,9 +181,13 @@ const BY_NAME = new Map(ALL.map((t) => [t.name, t]));
 
 const ADJUST: (keyof Adjust)[] = ['brightness', 'contrast', 'saturation', 'exposure', 'temperature', 'tint', 'sharpness', 'highlights', 'shadows', 'vignette'];
 
+interface Extra { matte?: Picture; back?: Picture }
+const CUTOUTS: Cutout['mode'][] = ['remove', 'color', 'image', 'blur', 'dim', 'mono', 'outline'];
 interface Target { texture: WebGLTexture; buffer: WebGLFramebuffer; width: number; height: number }
 interface Program { program: WebGLProgram; at(name: string): WebGLUniformLocation | null }
 interface Uploaded { texture: WebGLTexture; stamp: unknown; used: number }
+
+const extraOf = (l: Layer, pictures: Map<string, Picture | undefined>): Extra => ({ matte: pictures.get(`${l.key}:matte`), back: pictures.get(`${l.key}:back`) });
 
 /** 把一個場景畫到畫布上。預覽和輸出用的是同一個類別，只差在畫布大小。 */
 export class Renderer {
@@ -102,6 +197,7 @@ export class Renderer {
   private luts = new Map<string, WebGLTexture>();
   private targets: Target[] = [];
   private tick = 0;
+  private faces = new Map<string, Face[]>();
 
   constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' }) as WebGL2RenderingContext | null;
@@ -118,7 +214,8 @@ export class Renderer {
     this.targets = [];
   }
 
-  draw(project: Project, scene: Scene, pictures: Map<string, Picture | undefined>, stickers: Map<string, StickerFrame | undefined> = new Map()): void {
+  draw(project: Project, scene: Scene, pictures: Map<string, Picture | undefined>, stickers: Map<string, StickerFrame | undefined> = new Map(), faces: Map<string, Face[]> = new Map()): void {
+    this.faces = faces;
     const { gl } = this;
     this.tick++;
     let main = this.target(0);
@@ -138,7 +235,7 @@ export class Renderer {
       this.effect(effect, main, out);
       main = out;
     }
-    for (const layer of scene.overlays) this.layer(layer, pictures.get(layer.key), main, 0.4);
+    for (const layer of scene.overlays) this.layer(layer, pictures.get(layer.key), main, 0.4, false, extraOf(layer, pictures));
     for (const s of scene.stickers) {
       const frame = stickers.get(s.key);
       if (!frame) continue;
@@ -164,7 +261,7 @@ export class Renderer {
     this.clear(out, bg.type === 'color' ? bg.color : '#000000');
     if (!picture) return;
     if (bg.type === 'blur') this.blurred(layer, picture, out, bg.amount);
-    this.layer(layer, picture, out, 1);
+    this.layer(layer, picture, out, 1, false, extraOf(layer, pictures));
   }
 
   private blurred(layer: Layer, picture: Picture, out: Target, amount: number): void {
@@ -189,16 +286,16 @@ export class Renderer {
   }
 
   /** fit 是放進畫面後佔多大：主畫面剛好放滿，畫中畫一開始小一點。 */
-  private layer(layer: Layer, picture: Picture | undefined, out: Target, fit: number, cover = false): void {
+  private layer(layer: Layer, picture: Picture | undefined, out: Target, fit: number, cover = false, extra: Extra = {}): void {
     if (!picture) return;
     const [w, h] = [out.width, out.height];
     const pick = cover ? Math.max : Math.min;
     const scale = pick(w / picture.width, h / picture.height) * fit;
-    this.quad(layer.key, picture.image, picture.stamp, picture.width * scale, picture.height * scale, layer.transform, out, picture, layer);
+    this.quad(layer.key, picture.image, picture.stamp, picture.width * scale, picture.height * scale, layer.transform, out, picture, layer, extra);
   }
 
   private quad(
-    key: string, image: TexImageSource, stamp: unknown, width: number, height: number, t: Transform, out: Target, picture?: Picture, layer?: Layer,
+    key: string, image: TexImageSource, stamp: unknown, width: number, height: number, t: Transform, out: Target, picture?: Picture, layer?: Layer, extra: Extra = {},
   ): void {
     const { gl } = this;
     this.into(out);
@@ -218,10 +315,27 @@ export class Renderer {
     for (const name of ADJUST) gl.uniform1f(p.at(name), layer?.clip.adjust[name] ?? 0);
     const filter = layer?.clip.filter;
     gl.uniform1f(p.at('lutStrength'), filter && FILTERS[filter.id] ? filter.strength : 0);
+    const cut = extra.matte && layer?.clip.cutout;
+    gl.uniform1i(p.at('cutout'), cut ? CUTOUTS.indexOf(cut.mode) + 1 : 0);
+    if (cut) {
+      const n = Number.parseInt(cut.color.slice(1), 16);
+      gl.uniform3f(p.at('cutoutColor'), ((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+      gl.uniform1f(p.at('cutoutEdge'), cut.edge);
+      gl.uniform1f(p.at('backRatio'), extra.back ? extra.back.width / extra.back.height : 1);
+    }
+    gl.uniform1f(p.at('imageRatio'), width / height);
+    this.beautify(p, layer);
+    // 沒用到的貼圖也要指到不同的位置，不同種類的貼圖不能共用同一個。
+    this.bind(p, 'matte', cut ? this.upload(`${key}:matte`, extra.matte!.image, extra.matte!.stamp, false) : this.blank(), 2);
+    this.bind(p, 'back', cut && extra.back ? this.upload(`${key}:back`, extra.back.image, extra.back.stamp, false) : this.blank(), 3);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_3D, this.lut(filter?.id));
     gl.uniform1i(p.at('lut'), 1);
     this.bind(p, 'image', this.upload(key, image, stamp, !picture), 0);
+    // 背景模糊要讀縮小版的畫面。
+    const mips = cut && cut.mode === 'blur';
+    if (mips) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
     gl.enable(gl.BLEND);
     switch (layer?.blend) {
       case 'screen': gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR); break;
@@ -231,6 +345,29 @@ export class Renderer {
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.BLEND);
+  }
+
+  private beautify(p: Program, layer: Layer | undefined): void {
+    const { gl } = this;
+    const b = layer?.clip.beauty;
+    const faces = (b && this.faces.get(layer.key))?.slice(0, MAX_FACES) ?? [];
+    const list = b ? warps(faces, b) : new Float32Array(0);
+    const count = list.length / 6;
+    gl.uniform1i(p.at('warpCount'), count);
+    gl.uniform1i(p.at('faceCount'), faces.length);
+    gl.uniform1f(p.at('skinWhite'), b?.white ?? 0);
+    gl.uniform1f(p.at('skinSmooth'), b?.smooth ?? 0);
+    gl.uniform1f(p.at('skinRosy'), b?.rosy ?? 0);
+    if (count) {
+      gl.uniform4fv(p.at('warpA'), Array.from({ length: count }, (_, i) => [...list.subarray(i * 6, i * 6 + 4)]).flat());
+      gl.uniform2fv(p.at('warpB'), Array.from({ length: count }, (_, i) => [...list.subarray(i * 6 + 4, i * 6 + 6)]).flat());
+    }
+    if (faces.length) {
+      gl.uniform4fv(p.at('faceA'), faces.flatMap((f) => [...f.center, ...f.axes]));
+      gl.uniform4fv(p.at('faceB'), faces.flatMap((f) => f.eyes.flat()));
+      gl.uniform4fv(p.at('faceC'), faces.flatMap((f) => [...f.mouth, f.eye, f.mouthWidth]));
+      gl.uniform1fv(p.at('faceAngle'), faces.map((f) => f.angle));
+    }
   }
 
   private mix(t: { id: string; progress: number }, from: Target, to: Target, out: Target): void {
@@ -340,6 +477,12 @@ export class Renderer {
   /** 好一陣子沒用到的貼圖就釋放。 */
   private sweep(): void {
     for (const [key, u] of this.uploads) if (this.tick - u.used > 90) { this.gl.deleteTexture(u.texture); this.uploads.delete(key); }
+  }
+
+  private empty: WebGLTexture | undefined;
+  private blank(): WebGLTexture {
+    if (!this.empty) { this.gl.activeTexture(this.gl.TEXTURE2); this.empty = this.texture(); this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, 1, 1, 0, this.gl.RGBA, this.gl.UNSIGNED_BYTE, new Uint8Array(4)); }
+    return this.empty;
   }
 
   private lut(id: string | undefined): WebGLTexture {

@@ -41,6 +41,10 @@ export class MediaPool {
       return small;
     });
   }
+  async text(m: Media): Promise<string> {
+    const bytes = await this.open(m);
+    try { return await (await readAll(bytes)).text(); } finally { bytes.close?.(); }
+  }
   /** 使用者重新指定位置後呼叫。 */
   forget(id: string): void {
     void this.videos.get(id)?.then((v) => v.input.dispose(), () => {});

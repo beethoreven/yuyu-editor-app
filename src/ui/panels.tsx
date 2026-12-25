@@ -8,20 +8,20 @@ import { TRANSITIONS } from '../engine/renderer';
 import * as act from './actions';
 import { Chips, Colors, Slider, Toggle, clock } from './controls';
 import { FilterThumbs } from './FilterThumbs';
-import { FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
+import { BeautyPanel, CutoutPanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
 import { type PanelName, useEditor, useTime } from './store';
 import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
   more: '更多', speed: '速度', volume: '音量', filter: '濾鏡', adjust: '調色', animate: '動畫', transition: '轉場', text: '文字',
-  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格',
+  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏',
 };
 
 export function Panel() {
   const e = useEditor();
   const name = e.panel;
   if (!name) return null;
-  const needsClip = ['speed', 'volume', 'filter', 'adjust'].includes(name);
+  const needsClip = ['speed', 'volume', 'filter', 'adjust', 'cutout', 'beauty'].includes(name);
   if ((needsClip && !e.clip) || (name === 'text' && e.item?.type !== 'text') || (name === 'layer' && e.item?.type !== 'overlay')) return null;
   const Body = BODIES[name];
   return (
@@ -86,6 +86,7 @@ function Compare({ without }: { without(c: Clip): Clip }) {
   const down = (x: PointerEvent<HTMLButtonElement>) => { x.currentTarget.setPointerCapture(x.pointerId); show(true); };
   return <button className={`button small${held ? ' primary' : ''}`} onPointerDown={down} onPointerUp={() => show(false)} onPointerCancel={() => show(false)}>{held ? '這是原圖' : '按住看原圖'}</button>;
 }
+const Beautify = () => <BeautyPanel compare={<Compare without={(x) => ({ ...x, beauty: undefined })} />} />;
 function ApplyAll({ change }: { change: Partial<Clip> }) {
   const e = useEditor();
   if (e.selection?.type !== 'clip' || e.project.clips.length < 2) return null;
@@ -336,5 +337,5 @@ function LayerPanel() {
 
 const BODIES: Record<NonNullable<PanelName>, () => ReactNode> = {
   more: More, speed: Speed, volume: Volume, filter: Filter, adjust: Adjusting, animate: Animate, transition: Transition, text: TextPanel,
-  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel,
+  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify,
 };
