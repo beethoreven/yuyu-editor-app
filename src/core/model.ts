@@ -1,0 +1,130 @@
+/** 所有時間都是整數微秒，和 WebCodecs 的時間戳同一個單位。 */
+export type Micros = number;
+export const SECOND = 1_000_000;
+export const FORMAT = 'yuyu-editor';
+export const VERSION = 1;
+
+export type Ratio = 'original' | '1:1' | '4:5' | '4:3' | '3:4' | '16:9' | '9:16';
+
+export interface Media {
+  id: string;
+  kind: 'video' | 'image' | 'audio';
+  name: string;
+  /** 平台自己的位置：電腦是檔案路徑，Android 是 content URI。專案資料夾內的檔案用 project: 開頭。 */
+  location: string;
+  size: number;
+  duration: Micros;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+}
+
+/** x、y 是中心點相對畫面的位置（0.5 是正中間），scale 1 是剛好放進畫面。 */
+export interface Transform {
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  flip: boolean;
+}
+export type Animatable = 'x' | 'y' | 'scale' | 'rotation' | 'opacity';
+/** time 從片段在時間軸上的開頭算起。 */
+export interface Keyframe { time: Micros; values: Partial<Record<Animatable, number>> }
+
+export interface Motion { id: string; duration: Micros }
+export interface Adjust {
+  brightness: number; contrast: number; saturation: number; exposure: number; temperature: number;
+  tint: number; sharpness: number; highlights: number; shadows: number; vignette: number;
+}
+
+export interface Sound { volume: number; muted: boolean; fadeIn: Micros; fadeOut: Micros }
+
+export interface Clip extends Sound {
+  id: string;
+  mediaId: string;
+  /** 使用素材的哪一段。照片從 0 開始。 */
+  in: Micros;
+  out: Micros;
+  speed: number;
+  keepPitch: boolean;
+  reverse: boolean;
+  /** 定格：整段都停在素材的這個時間。 */
+  freezeAt?: Micros;
+  transform: Transform;
+  keyframes: Keyframe[];
+  animateIn?: Motion;
+  animateOut?: Motion;
+  filter?: { id: string; strength: number };
+  adjust: Partial<Adjust>;
+  /** 接到下一個片段的轉場。兩段會重疊這麼長的時間。 */
+  transition?: Motion;
+}
+
+interface Placed { id: string; start: Micros; duration: Micros }
+
+export interface TextStyle {
+  font: string; size: number; color: string;
+  stroke?: { color: string; width: number };
+  shadow?: { color: string; blur: number; x: number; y: number };
+  background?: { color: string; radius: number };
+  align: 'left' | 'center' | 'right';
+  letterSpacing: number;
+  lineHeight: number;
+}
+interface Visual { transform: Transform; keyframes: Keyframe[]; animateIn?: Motion; animateOut?: Motion; animateLoop?: Motion }
+
+export interface TextItem extends Placed, Visual { type: 'text'; text: string; style: TextStyle }
+/** 沒有自己的 style 就用整份字幕共用的樣式。original 是校正前的文字。 */
+export interface CaptionItem extends Placed { type: 'caption'; text: string; original?: string; style?: TextStyle }
+export interface StickerItem extends Placed, Visual { type: 'sticker'; assetId: string }
+export interface EffectItem extends Placed { type: 'effect'; effectId: string; strength: number }
+export interface OverlayItem extends Placed { type: 'overlay'; clip: Clip; blend: string }
+export interface AudioItem extends Placed { type: 'music' | 'voice'; clip: Clip }
+export type Item = TextItem | CaptionItem | StickerItem | EffectItem | OverlayItem | AudioItem;
+
+export interface Project {
+  format: typeof FORMAT;
+  version: typeof VERSION;
+  id: string;
+  name: string;
+  createdAt: string;
+  modifiedAt: string;
+  canvas: { ratio: Ratio; background: { type: 'color'; color: string } | { type: 'blur'; amount: number } };
+  originalSound: boolean;
+  media: Record<string, Media>;
+  /** 主軌：片段一個接一個，位置由順序決定，不會有空隙。 */
+  clips: Clip[];
+  items: Item[];
+  captionStyle: TextStyle;
+  captionPosition: { x: number; y: number };
+  cover?: { type: 'frame'; time: Micros } | { type: 'image'; mediaId: string };
+}
+
+export const newId = (): string => crypto.randomUUID();
+
+export const defaultTransform = (): Transform => ({ x: 0.5, y: 0.5, scale: 1, rotation: 0, opacity: 1, flip: false });
+export const defaultTextStyle = (): TextStyle => ({
+  font: 'jf-openhuninn', size: 0.06, color: '#ffffff', stroke: { color: '#000000', width: 0.08 },
+  align: 'center', letterSpacing: 0, lineHeight: 1.3,
+});
+
+export function newProject(name: string, now = new Date()): Project {
+  const stamp = now.toISOString();
+  return {
+    format: FORMAT, version: VERSION, id: newId(), name, createdAt: stamp, modifiedAt: stamp,
+    canvas: { ratio: 'original', background: { type: 'color', color: '#000000' } },
+    originalSound: true, media: {}, clips: [], items: [],
+    captionStyle: defaultTextStyle(), captionPosition: { x: 0.5, y: 0.85 },
+  };
+}
+
+export const IMAGE_DURATION = 3 * SECOND;
+
+export function newClip(media: Media): Clip {
+  return {
+    id: newId(), mediaId: media.id, in: 0, out: media.kind === 'image' ? IMAGE_DURATION : media.duration,
+    speed: 1, keepPitch: true, reverse: false, volume: 1, muted: false, fadeIn: 0, fadeOut: 0,
+    transform: defaultTransform(), keyframes: [], adjust: {},
+  };
+}
