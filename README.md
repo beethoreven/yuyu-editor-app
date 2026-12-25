@@ -1,0 +1,111 @@
+# yuyu-editor-app（羽瑜影音）
+
+[English](#english)
+
+在本機執行的影片編輯工具，同一份程式包成 Mac、Windows 和 Android 的 App。專案檔是看得懂的 JSON，不需要帳號，也不依賴網路。
+
+## 專案報告
+
+### 能做什麼
+- 剪輯：分割、修剪、換順序、變速、倒放、定格、轉場、畫中畫、關鍵影格
+- 文字與字幕：花字、動畫、SRT 匯入匯出、在本機聽寫成字幕、用 Claude 校正錯字（自備金鑰，可不用）
+- 畫面：濾鏡、調色、特效、貼紙、畫筆、美顏、去背、目標追蹤、畫質修復
+- 聲音：配樂、音效、錄旁白、剪掉安靜的段落
+- 輸出 720p 或 1080p 的 MP4；整個專案可以打包成 zip 搬到別台裝置
+
+### 組成
+| 位置 | 內容 |
+|---|---|
+| `src/core` | 專案檔、時間軸、字幕等純邏輯，不碰瀏覽器功能 |
+| `src/engine` | 解碼、WebGL 合成、聲音、輸出；預覽和輸出走同一條路 |
+| `src/ui` | React 介面 |
+| `src/platform` | 檔案、語音、金鑰的平台介面，電腦和手機各一份實作 |
+| `electron`、`android` | 兩個平台的外殼 |
+| `native` | 以 whisper.cpp 做語音辨識，兩個平台共用 |
+| `probe` | 檢查一台裝置能不能解碼、合成、輸出的小工具 |
+
+### 隱私
+影片和聲音都在裝置上處理。會連網的只有兩件事：下載語音模型，以及使用者填了金鑰之後把字幕文字送去校正。介面本身的連線由內容安全政策擋下。
+
+## 架設 SOP
+
+### 需要的工具
+| 工具 | 版本 |
+|---|---|
+| Node.js | 見 `.nvmrc` |
+| CMake | 3.22 以上 |
+| Xcode（Mac 版） | 能建置 macOS 13.3 以上的程式 |
+| Android Studio（Android 版） | 內建的 JDK，加上 `android/variables.gradle` 指定的 SDK 與 NDK 28.2 |
+
+### 開始
+```bash
+npm install
+```
+```bash
+node node_modules/electron/install.js
+```
+```bash
+native/build_mac.sh
+```
+```bash
+npm start
+```
+
+### 測試
+```bash
+npm test
+```
+```bash
+npm run typecheck
+```
+在真正的 App 裡用滑鼠操作（素材資料夾要有測試會用到的檔案，檔名見 `tests/ui/run.mjs`）：
+```bash
+npx electron tests/ui/run.mjs <輸出資料夾> <素材資料夾> desktop basic
+```
+
+### 建置安裝檔
+版本號只寫在 `package.json`，檔案都放在 `release/`。
+
+Mac（Intel 和 Apple 晶片）：
+```bash
+npm run mac
+```
+Android（arm64，Android 10 以上，測試簽章）：
+```bash
+npm run apk
+```
+Mac 版沒有 Apple 開發者簽章，第一次開啟要在「系統設定 → 隱私權與安全性」按「強制打開」。
+
+---
+
+## English
+
+A video editor that runs entirely on your own device, packaged for Mac, Windows and Android from one code base. Projects are readable JSON files; there is no account and no server.
+
+### Project Report
+- Editing: split, trim, reorder, speed, reverse, freeze, transitions, picture-in-picture, keyframes
+- Text and captions: styles, animation, SRT, on-device speech recognition, optional correction with Claude (bring your own key)
+- Picture: filters, colour, effects, stickers, drawing, retouching, background removal, tracking, restoration
+- Sound: music, effects, voice-over, silence removal
+- Exports 720p or 1080p MP4; a whole project can be packed into a zip and moved to another device
+
+`src/core` holds pure logic, `src/engine` decoding, WebGL compositing, audio and export, `src/ui` the React interface, `src/platform` the per-platform file, speech and key access, `native` the whisper.cpp wrapper shared by both platforms.
+
+Media never leaves the device. The only network use is downloading speech models and, if a key is set, sending caption text for correction.
+
+### Setup Guide
+Requires the Node.js version in `.nvmrc`, CMake 3.22+, Xcode for the Mac build, and Android Studio with NDK 28.2 for the Android build.
+
+```bash
+npm install
+```
+```bash
+node node_modules/electron/install.js
+```
+```bash
+native/build_mac.sh
+```
+```bash
+npm start
+```
+Tests: `npm test`. Mac installers: `npm run mac`. Android APK: `npm run apk`. Output goes to `release/`.
