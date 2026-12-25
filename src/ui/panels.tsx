@@ -221,6 +221,15 @@ function Styling({ style, onChange }: { style: TextStyle; onChange(s: Partial<Te
     </>
   );
 }
+/** 樣式加動畫一次套用，文字內容和位置不變。 */
+const TEMPLATES: { name: string; style: Partial<TextStyle>; in: string; out: string; loop?: string }[] = [
+  { name: '大標題', style: { ...LOOKS[0].style, size: 0.16 }, in: 'zoom', out: 'fade' },
+  { name: '可愛跳出', style: { ...LOOKS[4].style, size: 0.13 }, in: 'spin', out: 'shrink', loop: 'swing' },
+  { name: '便條', style: { ...LOOKS[3].style, size: 0.08 }, in: 'down', out: 'down' },
+  { name: '飄浮', style: { ...LOOKS[1].style, size: 0.12 }, in: 'fade', out: 'fade', loop: 'float' },
+  { name: '角落說明', style: { ...LOOKS[2].style, size: 0.055 }, in: 'left', out: 'left' },
+  { name: '呼吸光', style: { ...LOOKS[5].style, size: 0.13 }, in: 'zoom', out: 'fade', loop: 'breathe' },
+];
 function TextPanel() {
   const e = useEditor();
   const item = e.item as TextItem;
@@ -230,6 +239,16 @@ function TextPanel() {
   return (
     <>
       <textarea className="field" rows={2} ref={box} value={item.text} aria-label="文字內容" onChange={(x) => e.editItem((i) => ({ ...i, text: x.target.value }) as TextItem, 'typing')} onBlur={e.settle} />
+      <div className="line"><span>模板（樣式加動畫）</span><div className="chips">
+        {TEMPLATES.map((t) => (
+          <button key={t.name} className="chip" onClick={() => {
+            const length = Math.min(0.5 * SECOND, item.duration / 3);
+            e.editItem((i) => ({ ...i, style: { ...item.style, ...t.style }, animateIn: { id: t.in, duration: length }, animateOut: { id: t.out, duration: length }, animateLoop: t.loop ? { id: t.loop, duration: 1.8 * SECOND } : undefined }) as TextItem);
+            e.player?.seek(item.start);
+            void e.player?.play();
+          }}>{t.name}</button>
+        ))}
+      </div></div>
       <Styling style={item.style} onChange={(s, tag) => e.editItem((i) => ({ ...i, style: { ...item.style, ...s } }) as TextItem, tag)} />
     </>
   );

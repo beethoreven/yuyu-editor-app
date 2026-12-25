@@ -449,6 +449,13 @@ async function flow() {
   await until('document.activeElement.matches("textarea")', '文字輸入框');
   await win.webContents.insertText('小魚的海邊日記');
   await sleep(200);
+  await press('可愛跳出');
+  await sleep(400);
+  await press('暫停');
+  const styled = (await saved()).items.find((i) => i.type === 'text');
+  check('套用文字模板', styled.animateIn?.id === 'spin' && styled.animateLoop?.id === 'swing' && styled.style.size === 0.13, styled);
+  await press('復原');
+  await seek(0.3);
   check('打字取代預設文字', (await saved()).items.find((i) => i.type === 'text')?.text === '小魚的海邊日記', (await saved()).items);
   const box = await place('document.querySelector(".box")');
   await drag(box, 0, phone ? -90 : -110);
