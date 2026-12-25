@@ -182,6 +182,38 @@ const steps: Record<string, (arg?: string) => Promise<unknown>> = {
     await host.save('enhanced.mp4', await blob.arrayBuffer());
     return { ms, made: [made.width, made.height, made.duration, made.hasAudio], at };
   },
+  /** 曾經出過錯的情況。 */
+  async regress() {
+    const out: Record<string, unknown> = {};
+    const late = await build('late.ts');
+    out['起始時間不是 0'] = Object.values(late.media)[0].duration / SECOND;
+    const stage = new Stage(new OffscreenCanvas(320, 180), pool, true);
+    // 倒放時往回跳一小段，要和重新開始讀的結果一樣。
+    const back = await build('h264.mp4');
+    const reversed = updateClip(back, back.clips[0].id, { reverse: true });
+    const row = () => Array.from({ length: 16 }, (_, i) => pixel(stage.renderer, (i + 0.5) / 16, 0.85).join()).join('|');
+    await stage.render(reversed, 3 * SECOND);
+    await stage.render(reversed, 2.7 * SECOND);
+    const jumped = row();
+    const fresh = new Stage(new OffscreenCanvas(320, 180), pool, true);
+    await fresh.render(reversed, 2.7 * SECOND);
+    const expected = Array.from({ length: 16 }, (_, i) => pixel(fresh.renderer, (i + 0.5) / 16, 0.85).join()).join('|');
+    out['倒放往回跳'] = jumped === expected;
+    fresh.dispose();
+    // 同一個片段換成另一張照片，畫面要跟著換。
+    const photo = async (color: string) => { const c = new OffscreenCanvas(32, 18); const x = c.getContext('2d')!; x.fillStyle = color; x.fillRect(0, 0, 32, 18); return new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); };
+    const photos: Record<string, Uint8Array> = { a: await photo('#ff0000'), b: await photo('#0000ff') };
+    const photoStage = new Stage(new OffscreenCanvas(64, 36), new MediaPool(async (m) => ({ size: photos[m.id].length, read: async (a, b) => photos[m.id].slice(a, b) })), true);
+    const image = (id: string) => ({ id, kind: 'image' as const, name: id, location: id, size: 1, duration: 0, width: 32, height: 18, hasAudio: false });
+    const base: Project = { ...newProject('x'), media: { a: image('a'), b: image('b') }, clips: [newClip(image('a'))] };
+    await photoStage.render(base, 0);
+    const red = pixel(photoStage.renderer, 0.5, 0.5);
+    await photoStage.render({ ...base, clips: [{ ...base.clips[0], mediaId: 'b' }] }, 0);
+    out['換照片'] = [red, pixel(photoStage.renderer, 0.5, 0.5)];
+    photoStage.dispose();
+    stage.dispose();
+    return out;
+  },
   /** 440Hz 的聲音加速兩倍：保持音調要還是 440，不保持就變 880；分段計算的接縫不能有爆音。 */
   async sound() {
     const base = await build('h264.mp4');
