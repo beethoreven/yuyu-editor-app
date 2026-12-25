@@ -2,7 +2,7 @@ import { AudioLines, Check, Download, Merge, Plus, RotateCcw, Scissors, Trash2, 
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type Adjust, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
-import { clipDuration } from '../core/timeline';
+import { clipDuration, updateClip } from '../core/timeline';
 import { EFFECTS } from '../engine/looks';
 import { TRANSITIONS } from '../engine/renderer';
 import * as act from './actions';
@@ -163,7 +163,7 @@ function Transition() {
   if (!clip) return null;
   const known = new Set(TRANSITIONS.map((t) => t.name));
   const names = group === 'common' ? Object.keys(COMMON).filter((n) => known.has(n)) : group === 'favorite' ? liked.filter((n) => known.has(n)) : [...known];
-  const set = (transition: Motion | undefined, tag?: string) => e.edit((p) => ({ ...p, clips: p.clips.map((c) => (c.id === id ? { ...c, transition } : c)) }), tag);
+  const set = (transition: Motion | undefined, tag?: string) => e.edit((p) => updateClip(p, clip.id, { transition }), tag);
   const like = () => {
     const name = clip.transition!.id;
     const next = liked.includes(name) ? liked.filter((n) => n !== name) : [name, ...liked];

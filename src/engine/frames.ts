@@ -5,7 +5,7 @@ import { type ByteSource, openInput, readAll } from './source';
 export type Transfer = 'sdr' | 'hlg' | 'pq';
 export interface Picture {
   /** 換了一格就會不同，用來判斷要不要重新上傳到 GPU。 */
-  stamp: number;
+  stamp: string;
   image: VideoFrame | ImageBitmap;
   width: number;
   height: number;
@@ -15,9 +15,11 @@ export interface Picture {
 
 interface OpenVideo { input: Input; video: InputVideoTrack | null; audio: InputAudioTrack | null; offset: number; transfer: Transfer }
 
+const MAX_IMAGES = 16;
 /** 開著的素材。同一個檔案只開一次，影像和聲音共用。 */
 export class MediaPool {
   private videos = new Map<string, Promise<OpenVideo>>();
+  /** 依最近使用的順序，最舊的在前面。 */
   private images = new Map<string, Promise<ImageBitmap>>();
   constructor(private open: (m: Media) => Promise<ByteSource>) {}
 
@@ -30,6 +32,10 @@ export class MediaPool {
     });
   }
   image(m: Media): Promise<ImageBitmap> {
+    const recent = this.images.get(m.id);
+    if (recent) { this.images.delete(m.id); this.images.set(m.id, recent); }
+    // 照片很佔記憶體，只留最近用到的；一格畫面不會同時用到這麼多張。
+    else if (this.images.size >= MAX_IMAGES) { const [old, image] = this.images.entries().next().value!; this.images.delete(old); void image.then((i) => i.close(), () => {}); }
     return this.keep(this.images, m.id, async () => {
       const bytes = await this.open(m);
       const full = await createImageBitmap(await readAll(bytes)).finally(() => bytes.close?.());
@@ -71,7 +77,8 @@ export class FrameReader {
   private current: VideoSample | undefined;
   private next: VideoSample | undefined;
   private frame: VideoFrame | undefined;
-  private backward: { stamp: number; image: ImageBitmap }[] = [];
+  private backward: { time: number; image: ImageBitmap }[] = [];
+  private range = { from: 0, to: -1 };
   private rotation = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
@@ -88,7 +95,7 @@ export class FrameReader {
   private async read(seconds: number, direction: 1 | -1): Promise<Picture | undefined> {
     if (this.media.kind === 'image') {
       const image = await this.pool.image(this.media);
-      return { stamp: 0, image, width: image.width, height: image.height, rotation: 0, transfer: 'sdr' };
+      return { stamp: `${this.media.id}|${this.media.location}`, image, width: image.width, height: image.height, rotation: 0, transfer: 'sdr' };
     }
     const { video, offset, transfer } = await this.pool.video(this.media);
     if (!video) return undefined;
@@ -96,7 +103,8 @@ export class FrameReader {
     const t = Math.max(offset, seconds + offset);
     if (direction < 0) return this.readBackward(video, t, offset);
 
-    const restart = !this.current || t < this.current.timestamp - 1e-4 || t > this.current.timestamp + 1.5;
+    // 有些影片一格會停很久，還沒到下一格就不用重新定位。
+    const restart = !this.current || t < this.current.timestamp - 1e-4 || (!!this.next && t > this.next.timestamp + 1.5);
     if (restart) {
       await this.reset();
       this.iterator = new VideoSampleSink(video).samples(t);
@@ -111,24 +119,25 @@ export class FrameReader {
     if (!this.current) return undefined;
     this.frame ??= this.current.toVideoFrame();
     return {
-      stamp: this.current.timestamp, image: this.frame, width: this.media.width, height: this.media.height, rotation: this.rotation, transfer,
+      stamp: `${this.media.location}@${this.current.timestamp}`, image: this.frame, width: this.media.width, height: this.media.height, rotation: this.rotation, transfer,
     };
   }
 
   /** 倒著播時一次解一小段，存成縮過的點陣圖再反向取用。 */
   private async readBackward(video: InputVideoTrack, t: number, offset: number): Promise<Picture | undefined> {
     const { transfer } = await this.pool.video(this.media);
-    const has = () => this.backward.findLast((f) => f.stamp <= t + 1e-4);
-    const covered = this.backward.length && t >= this.backward[0].stamp - 1e-4 && t < this.backward.at(-1)!.stamp + 0.6;
+    const has = () => this.backward.findLast((f) => f.time <= t + 1e-4);
+    const covered = t >= this.range.from - 1e-4 && t <= this.range.to + 1e-4;
     if (!covered) {
       const from = Math.max(offset, t - 0.5);
       const old = this.backward;
       this.backward = [];
+      this.range = { from, to: t };
       for await (const sample of new VideoSampleSink(video).samples(from, t + 0.02)) {
         const frame = sample.toVideoFrame();
         const scale = Math.min(1, 1080 / Math.min(frame.displayWidth, frame.displayHeight));
         this.backward.push({
-          stamp: sample.timestamp,
+          time: sample.timestamp,
           image: await createImageBitmap(frame, { resizeWidth: Math.round(frame.displayWidth * scale), resizeHeight: Math.round(frame.displayHeight * scale) }),
         });
         frame.close();
@@ -138,7 +147,7 @@ export class FrameReader {
     }
     const found = has() ?? this.backward[0];
     // createImageBitmap 已經把 HDR 訊號原樣保留，仍要照原本的曲線轉換。
-    return found && { ...found, width: this.media.width, height: this.media.height, rotation: this.rotation, transfer };
+    return found && { stamp: `${this.media.location}@${found.time}`, image: found.image, width: this.media.width, height: this.media.height, rotation: this.rotation, transfer };
   }
 
   private async pull(): Promise<VideoSample | undefined> {

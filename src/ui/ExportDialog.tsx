@@ -23,18 +23,19 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
     try {
       const target = await e.platform.saveVideo(`${e.project.name}.mp4`);
       if (!target) return;
+      e.platform.awake(true);
       const control = new AbortController();
       cancel.current = control;
       setState({ step: 'working', ratio: 0 });
       const began = performance.now();
       let shown = 0;
-      await exportVideo(e.project, settings, e.pool, target.writer, (ratio) => {
+      try { await exportVideo(e.project, settings, e.pool, target.writer, (ratio) => {
         const now = performance.now();
         if (now - shown < 200 && ratio < 1) return;
         shown = now;
         const spent = (now - began) / 1000;
         setState({ step: 'working', ratio, left: spent > 2 ? (spent / ratio) * (1 - ratio) : undefined });
-      }, control.signal);
+      }, control.signal); } finally { e.platform.awake(false); }
       setState({ step: 'done', saved: target.saved });
     } catch (error) {
       if (cancel.current?.signal.aborted) { onClose(); return; }

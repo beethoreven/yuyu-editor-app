@@ -78,7 +78,8 @@ button:disabled { opacity: .35; cursor: default; }
 .track { position: relative; } .main { margin: 2px 0 10px; }
 .playhead { position: absolute; left: 50%; top: 24px; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; pointer-events: none; z-index: 5; box-shadow: 0 0 0 1px #0006; }
 .clip { position: absolute; top: 0; bottom: 0; border-radius: var(--r-s); background: var(--raised); cursor: pointer; }
-.clip.on, .item.on { z-index: 3; box-shadow: 0 0 0 2.5px var(--accent); } .clip.lifted { z-index: 6; opacity: .88; box-shadow: 0 10px 30px #000c; cursor: grabbing; }
+.clip.on, .item.on { z-index: 3; box-shadow: 0 0 0 2.5px var(--accent); }
+.sorter { position: absolute; inset: 30px 0 0; z-index: 7; background: var(--stage); overflow: hidden; } .sorter i { position: absolute; left: 3px; top: 4px; width: 56px; height: 56px; border-radius: var(--r-s); background: var(--raised) center / cover; transition: transform .18s var(--ease); } .sorter .held { z-index: 1; top: 0; transition: none; box-shadow: 0 0 0 2.5px var(--accent), 0 10px 30px #000c; }
 .strip { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; } .strip i { position: absolute; top: 0; bottom: 0; background: #37323f center / cover; }
 .clip em, .clip .tag { position: absolute; padding: 0 7px; border-radius: 8px; background: #100e12c4; font: 12px/20px Huninn; pointer-events: none; white-space: nowrap; } .clip em { right: 8px; top: 5px; } .clip .tag { left: 8px; bottom: 5px; }
 .grip { position: absolute; top: -4px; bottom: -4px; width: 40px; cursor: ew-resize; touch-action: none; z-index: 2; } .grip.left { left: -30px; } .grip.right { right: -30px; }
@@ -87,6 +88,7 @@ button:disabled { opacity: .35; cursor: default; }
 .joint.filled svg { box-sizing: content-box; padding: 6px; border-radius: 9px; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--stage); } .joint.on i { background: var(--accent); } .joint.on svg { background: var(--accent); }
 .lane { height: 32px; margin-bottom: 5px; } .item { position: absolute; top: 0; bottom: 0; border-radius: 8px; background: var(--hue); color: #221b12; cursor: pointer; }
 .lane.text { --hue: var(--c-text); } .lane.caption { --hue: var(--c-caption); } .lane.sticker { --hue: var(--c-sticker); } .lane.effect { --hue: var(--c-effect); } .lane.overlay { --hue: var(--c-overlay); } .lane.sound { --hue: var(--c-sound); }
+.item.on { touch-action: none; }
 .item-label { position: absolute; inset: 0; padding: 0 10px; display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; font-size: 14px; } .item-label svg { flex: none; }
 .wave { position: absolute; inset: 0; width: 100%; height: 100%; } .wave path { stroke: #1c4a3666; stroke-width: 2; fill: none; }
 .add { position: absolute; right: 12px; top: 38px; width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: var(--text); color: var(--bg); z-index: 6; box-shadow: 0 0 0 5px var(--stage); }

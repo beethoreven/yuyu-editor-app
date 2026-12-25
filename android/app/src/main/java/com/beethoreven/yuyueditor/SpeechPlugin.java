@@ -7,17 +7,17 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -32,14 +32,25 @@ public class SpeechPlugin extends Plugin {
         System.loadLibrary("yuyu_speech");
     }
 
-    private native byte[] transcribeNative(byte[] model, short[] samples, byte[] prompt, int threads) throws IOException;
+    private native byte[] transcribeNative(byte[] model, byte[] sound, byte[] prompt, int threads) throws IOException;
 
     private static native void cancelNative();
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final ExecutorService network = Executors.newCachedThreadPool();
+    /** 下載中的模型；取消時直接中斷連線。 */
+    private final Map<String, HttpURLConnection> downloads = new ConcurrentHashMap<>();
     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
-    private ByteArrayOutputStream sound = new ByteArrayOutputStream();
+    private OutputStream sound;
+
+    private File soundFile() {
+        return new File(getContext().getCacheDir(), "speech.pcm");
+    }
+
+    private void closeSound() throws IOException {
+        if (sound != null) sound.close();
+        sound = null;
+    }
 
     private File file(String id) throws IOException {
         if (id == null || !id.matches("[a-z0-9-]+")) throw new IOException("模型名稱不對");
@@ -75,25 +86,35 @@ public class SpeechPlugin extends Plugin {
     public void download(PluginCall call) {
         JSObject model = call.getObject("model");
         String id = model.getString("id");
+        HttpURLConnection connection;
+        try {
+            URL url = new URL(model.getString("url"));
+            if (!"https".equals(url.getProtocol()) || !"huggingface.co".equals(url.getHost())) throw new IOException("不允許的下載位置");
+            connection = (HttpURLConnection) url.openConnection();
+        } catch (IOException e) {
+            call.reject(e.getMessage());
+            return;
+        }
+        if (downloads.putIfAbsent(id, connection) != null) {
+            call.reject("已經在下載了");
+            return;
+        }
         cancelled.remove(id);
         network.execute(() -> {
             File part = null;
             try {
                 File target = file(id);
                 part = new File(target.getPath() + ".part");
-                URL url = new URL(model.getString("url"));
-                if (!"https".equals(url.getProtocol()) || !"huggingface.co".equals(url.getHost())) throw new IOException("不允許的下載位置");
                 long bytes = model.getLong("bytes");
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long done = 0;
-                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 connection.setConnectTimeout(20_000);
                 connection.setReadTimeout(60_000);
                 try (InputStream in = connection.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
                     byte[] block = new byte[1 << 16];
                     long shown = 0;
                     for (int n; (n = in.read(block)) > 0 && done <= bytes; ) {
-                        if (cancelled.contains(id)) throw new InterruptedException();
+                        if (cancelled.contains(id)) throw new IOException();
                         digest.update(block, 0, n);
                         out.write(block, 0, n);
                         done += n;
@@ -115,19 +136,21 @@ public class SpeechPlugin extends Plugin {
                 } else {
                     call.reject("無法存放模型，請檢查手機的剩餘空間");
                 }
-            } catch (InterruptedException e) {
-                part.delete();
-                call.reject("已取消");
             } catch (Exception e) {
                 if (part != null) part.delete();
-                call.reject("下載失敗，請檢查網路和剩餘空間");
+                call.reject(cancelled.contains(id) ? "已取消" : "下載失敗，請檢查網路和剩餘空間");
+            } finally {
+                downloads.remove(id);
             }
         });
     }
 
     @PluginMethod
     public void cancelDownload(PluginCall call) {
-        cancelled.add(call.getString("id", ""));
+        String id = call.getString("id", "");
+        cancelled.add(id);
+        HttpURLConnection connection = downloads.get(id);
+        if (connection != null) network.execute(connection::disconnect);
         call.resolve();
     }
 
@@ -141,37 +164,58 @@ public class SpeechPlugin extends Plugin {
         }
     }
 
+    // 長影片的聲音有上百 MB，直接寫到暫存檔，不放在記憶體。
     @PluginMethod
     public void begin(PluginCall call) {
-        sound = new ByteArrayOutputStream();
-        call.resolve();
+        try {
+            closeSound();
+            sound = new BufferedOutputStream(new FileOutputStream(soundFile()));
+            call.resolve();
+        } catch (IOException e) {
+            call.reject("無法建立暫存檔，請檢查手機的剩餘空間");
+        }
     }
 
     @PluginMethod
     public void append(PluginCall call) {
-        byte[] data = Base64.decode(call.getString("data", ""), Base64.DEFAULT);
-        sound.write(data, 0, data.length);
+        try {
+            sound.write(Base64.decode(call.getString("data", ""), Base64.DEFAULT));
+            call.resolve();
+        } catch (IOException e) {
+            call.reject("無法寫入暫存檔，請檢查手機的剩餘空間");
+        }
+    }
+
+    @PluginMethod
+    public void discard(PluginCall call) {
+        try {
+            closeSound();
+        } catch (IOException ignored) {
+            // 反正要刪掉。
+        }
+        soundFile().delete();
         call.resolve();
     }
 
     @PluginMethod
     public void run(PluginCall call) {
-        byte[] raw = sound.toByteArray();
-        sound = new ByteArrayOutputStream();
         worker.execute(() -> {
             try {
-                short[] samples = new short[raw.length / 2];
-                ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples);
+                closeSound();
                 // 只用大核心，加上小核心反而會互相等待。
                 int threads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
-                byte[] json = transcribeNative(
-                    file(call.getString("id")).getPath().getBytes(StandardCharsets.UTF_8), samples, call.getString("prompt", "").getBytes(StandardCharsets.UTF_8), threads
-                );
+                byte[] json = transcribeNative(utf8(file(call.getString("id")).getPath()), utf8(soundFile().getPath()), utf8(call.getString("prompt", "")), threads);
                 call.resolve(new JSObject().put("json", new String(json, StandardCharsets.UTF_8)));
             } catch (Exception e) {
                 call.reject("cancelled".equals(e.getMessage()) ? "已取消" : "語音辨識失敗，可以換一個模型再試");
+            } finally {
+                soundFile().delete();
             }
         });
+    }
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
     }
 
     @PluginMethod

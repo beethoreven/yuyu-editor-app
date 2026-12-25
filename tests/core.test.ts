@@ -54,11 +54,11 @@ describe('自動儲存', () => {
     const saver = new Autosaver(f, (e) => errors.push(e));
     f.failRename = true;
     saver.schedule({ ...project(), name: '二' });
-    await saver.flush();
+    expect(await saver.flush()).toBe(false);
     expect(errors).toHaveLength(1);
     expect((await loadProject(f)).project.name).toBe('一');
     f.failRename = false;
-    await saver.flush();
+    expect(await saver.flush()).toBe(true);
     expect((await loadProject(f)).project.name).toBe('二');
   });
 });

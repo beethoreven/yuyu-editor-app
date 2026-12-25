@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SECOND, newClip } from '../src/core/model';
+import { transformAt } from '../src/core/keyframes';
+import { SECOND, defaultTransform, newClip } from '../src/core/model';
 import {
   clipDuration, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, moveClip, removeClip, removeRanges,
-  snap, sourceTime, splitAt, totalDuration, updateClip,
+  cutItem, snap, snapPoints, sourceTime, splitAt, totalDuration, updateClip,
 } from '../src/core/timeline';
 import { caption, media, project, spans } from './helpers';
 
@@ -86,9 +87,46 @@ describe('其他軌跟著畫面走', () => {
   });
 });
 
-it('吸附到最近的邊緣，太遠不吸', () => {
+describe('來回拖曳與動畫', () => {
+  const zoomed = () => updateClip(project(['a', 4]), 'a', { keyframes: [{ time: 0, values: { scale: 1 } }, { time: s(4), values: { scale: 2 } }] });
+  const scale = (p: ReturnType<typeof project>, t: number) => { const k = layout(p.clips).findLast((v) => v.start <= s(t))!; return transformAt(k.clip.transform, k.clip.keyframes, s(t) - k.start).scale; };
+  it('倒放時字幕換到對應的位置，鋪滿的文字不會消失', () => {
+    const p = { ...project(['a', 10]), items: [caption('x', 2, 4), caption('all', 0, 10)] };
+    expect(spans(updateClip(p, 'a', { reverse: true }))).toEqual([['x', 6, 8], ['all', 0, 10]]);
+  });
+  it('加轉場時後面的字幕跟著提早，拿掉就回到原位', () => {
+    const p = { ...project(['a', 10], ['b', 10]), items: [caption('x', 2, 4), caption('y', 12, 14)] };
+    const q = updateClip(p, 'a', { transition: { id: 'Fade', duration: s(1) } });
+    expect(spans(q)).toEqual([['x', 2, 4], ['y', 11, 13]]);
+    expect(spans(updateClip(q, 'a', { transition: undefined }))).toEqual(spans(p));
+  });
+  it('分割、修剪、變速、倒放後，同一格畫面的動畫不變', () => {
+    const p = zoomed();
+    for (const t of [0.5, 1.9, 2.1, 3.5]) expect(scale(splitAt(p, s(2)), t)).toBeCloseTo(scale(p, t), 6);
+    expect(scale(deleteLeft(p, s(1)), 1)).toBeCloseTo(scale(p, 2), 6);
+    expect(scale(updateClip(p, 'a', { in: s(1) }), 1)).toBeCloseTo(scale(p, 2), 6);
+    expect(scale(updateClip(p, 'a', { speed: 2 }), 1)).toBeCloseTo(scale(p, 2), 6);
+    expect(scale(updateClip(p, 'a', { reverse: true }), 1)).toBeCloseTo(scale(p, 3), 6);
+    expect(freezeAt(p, s(2)).clips[1].transform.scale).toBeCloseTo(scale(p, 2), 6);
+  });
+  it('切開貼紙，兩邊的動畫接得起來，不會重播進場', () => {
+    const item = { id: 'i', type: 'sticker' as const, assetId: 'x', start: s(1), duration: s(4), transform: defaultTransform(), keyframes: [{ time: 0, values: { x: 0 } }, { time: s(4), values: { x: 1 } }], animateIn: { id: 'zoom', duration: 1 }, animateOut: { id: 'fade', duration: 1 } };
+    const [l, r] = cutItem(item, s(1)) as (typeof item)[];
+    expect([l.duration, r.start, r.duration]).toEqual([s(1), s(2), s(3)]);
+    expect(transformAt(r.transform, r.keyframes, 0).x).toBeCloseTo(transformAt(item.transform, item.keyframes, s(1)).x);
+    expect([l.animateIn?.id, l.animateOut, r.animateIn, r.animateOut?.id]).toEqual(['zoom', undefined, undefined, 'fade']);
+  });
+  it('安靜的邊界離片段頭尾很近也剪得掉', () => {
+    const q = removeRanges(project(['a', 10.05], ['b', 5]), [{ start: s(3), end: s(10) }]);
+    expect(seconds(q)).toBeCloseTo(8, 5);
+  });
+});
+
+it('吸附到最近的邊緣，太遠不吸；修剪時不吸會跟著動的片段', () => {
   const p = project(['a', 10], ['b', 5]);
-  expect(snap(p, s(9.9), s(0.2), 0)).toBe(s(10));
-  expect(snap(p, s(9.5), s(0.2), 0)).toBe(s(9.5));
-  expect(snap(p, s(7.1), s(0.2), s(7))).toBe(s(7));
+  const all = snapPoints(p, s(7));
+  expect(snap(all, s(9.9), s(0.2))).toBe(s(10));
+  expect(snap(all, s(9.5), s(0.2))).toBe(s(9.5));
+  expect(snap(all, s(7.1), s(0.2))).toBe(s(7));
+  expect(snapPoints(p, 0, 'a', 0)).not.toContain(s(10));
 });

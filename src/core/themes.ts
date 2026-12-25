@@ -1,4 +1,5 @@
 import { type Project, SECOND, type TextStyle, defaultTextStyle } from './model';
+import { replaceClips } from './timeline';
 
 export interface Theme { id: string; name: string; note: string; filter: { id: string; strength: number }; transition: string; caption: Partial<TextStyle> }
 export const THEMES: Theme[] = [
@@ -10,7 +11,6 @@ export const THEMES: Theme[] = [
 ];
 /** 套用後每一項都還能各自修改。 */
 export const applyTheme = (p: Project, t: Theme): Project => ({
-  ...p,
-  clips: p.clips.map((c) => ({ ...c, filter: { ...t.filter }, transition: { id: t.transition, duration: 0.5 * SECOND } })),
+  ...replaceClips(p, p.clips.map((c) => ({ ...c, filter: { ...t.filter }, transition: { id: t.transition, duration: 0.5 * SECOND } }))),
   captionStyle: { ...defaultTextStyle(), ...t.caption },
 });

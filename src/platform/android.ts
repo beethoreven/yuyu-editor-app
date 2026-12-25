@@ -19,6 +19,7 @@ interface FilesPlugin {
   beginExport(o: { name: string; kind: 'video' | 'bundle' }): Promise<{ handle: number }>;
   writeExport(o: { handle: number; position: number; data: string }): Promise<void>;
   endExport(o: { handle: number; keep: boolean }): Promise<void>;
+  awake(o: { on: boolean }): Promise<void>;
   saveText(o: { name: string; text: string }): Promise<{ saved: boolean }>;
 }
 
@@ -29,6 +30,7 @@ interface SpeechPlugin {
   remove(o: { id: string }): Promise<void>;
   begin(): Promise<void>;
   append(o: { data: string }): Promise<void>;
+  discard(): Promise<void>;
   run(o: { id: string; prompt: string }): Promise<{ json: string }>;
   cancel(): Promise<void>;
   addListener(name: 'progress', listener: (e: { name: string; ratio: number }) => void): Promise<{ remove(): Promise<void> }>;
@@ -50,6 +52,7 @@ export function readReply(status: number, body: string): ClaudeReply {
   throw new Error(`Claude 沒有回應（${status}）`);
 }
 
+const PIECE = 1 << 20;
 export function toBase64(data: Uint8Array): string {
   const parts: string[] = [];
   // 一次展開太多參數會超過呼叫堆疊的上限。
@@ -74,7 +77,8 @@ export const android = (): Platform => {
     try { return await job(); } finally { await watch.remove(); }
   };
   const writer = (handle: number): FileWriter => ({
-    write: (position, data) => files.writeExport({ handle, position, data: toBase64(data) }), close: () => files.endExport({ handle, keep: true }), abort: () => files.endExport({ handle, keep: false }),
+    // 一次送太多會佔用好幾倍的記憶體，也會讓畫面停頓。
+    write: async (position, data) => { for (let at = 0; at < data.length; at += PIECE) await files.writeExport({ handle, position: position + at, data: toBase64(data.subarray(at, at + PIECE)) }); }, close: () => files.endExport({ handle, keep: true }), abort: () => files.endExport({ handle, keep: false }),
   });
   return {
     kind: 'android',
@@ -88,7 +92,11 @@ export const android = (): Platform => {
       rename: (from, to) => files.rename({ id, from, to }),
     }),
     store: async (id, name, blob) => {
-      await files.write({ id, name, data: toBase64(new Uint8Array(await blob.arrayBuffer())) });
+      const out = writer((await files.place({ id, name })).handle);
+      try {
+        for (let at = 0; at < blob.size; at += PIECE) await out.write(at, new Uint8Array(await blob.slice(at, at + PIECE).arrayBuffer()));
+        await out.close();
+      } catch (e) { await out.abort().catch(() => {}); throw e; }
       return `project:${name}`;
     },
     pick: async (kind, multiple) => (await files.pick({ kind, multiple })).files.map((f) => ({ name: withExtension(f.name, f.type), location: f.location })),
@@ -108,6 +116,7 @@ export const android = (): Platform => {
     saveBundle: async (name) => ({ writer: writer((await files.beginExport({ name, kind: 'bundle' })).handle), saved: { label: `已經存進「下載」資料夾：${name}` } }),
     place: async (id, name) => writer((await files.place({ id, name })).handle),
     saveText: async (name, text) => ((await files.saveText({ name, text })).saved ? { label: name } : undefined),
+    awake: (on) => void files.awake({ on }),
     speech: {
       installed: async (models) => (await speech.installed({ models })).ids,
       download: (model, listener) => watching(`download:${model.id}`, listener, () => speech.download({ model })),
@@ -115,7 +124,9 @@ export const android = (): Platform => {
       remove: (id) => speech.remove({ id }),
       transcribe: async (model, sound, listener) => {
         await speech.begin();
-        for await (const part of sound) await speech.append({ data: toBase64(new Uint8Array(part.buffer, part.byteOffset, part.byteLength)) });
+        try {
+          for await (const part of sound) await speech.append({ data: toBase64(new Uint8Array(part.buffer, part.byteOffset, part.byteLength)) });
+        } catch (e) { await speech.discard(); throw e; }
         const { json } = await watching('speech', listener, () => speech.run({ id: model.id, prompt: model.prompt }));
         return JSON.parse(json) as Token[];
       },

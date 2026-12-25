@@ -40,6 +40,7 @@ export function RecognizeDialog({ onClose }: { onClose(): void }) {
     saveSettings({ words, correct: fix });
     const project = e.project;
     const parts: Int16Array[] = [];
+    e.platform.awake(true);
     const sound = async function* () {
       for await (const part of extractSpeech(e.pool, project, (ratio) => setWork({ step: '正在取出聲音', ratio }))) {
         if (stopped.current) throw new Error('已取消');
@@ -81,7 +82,7 @@ export function RecognizeDialog({ onClose }: { onClose(): void }) {
     } catch (x) {
       setWork(undefined);
       if (!stopped.current) setError((x as Error).message);
-    }
+    } finally { e.platform.awake(false); }
   };
   const cancel = () => { stopped.current = true; e.platform.speech.cancel(); };
   return (
@@ -129,9 +130,10 @@ export function SilenceDialog({ onClose }: { onClose(): void }) {
   const chosen = ranges.filter((r) => !skip.has(r.start));
   const total = chosen.reduce((n, r) => n + r.end - r.start, 0);
   const cut = () => {
+    const before = totalDuration(e.project);
     e.edit((p) => removeRanges(p, chosen));
     e.select(undefined);
-    e.say(`剪掉了 ${chosen.length} 段，影片短了 ${(total / SECOND).toFixed(1)} 秒`, { label: '復原', run: () => e.history.undo() });
+    e.say(`剪掉了 ${chosen.length} 段，影片短了 ${((before - totalDuration(e.project)) / SECOND).toFixed(1)} 秒`, { label: '復原', run: () => e.history.undo() });
     onClose();
   };
   return (

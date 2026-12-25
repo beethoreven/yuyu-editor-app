@@ -1,4 +1,5 @@
-import { type Clip, type Item, type Micros, type Project, SECOND, newId } from './model';
+import { transformAt } from './keyframes';
+import { type Clip, type Item, type Keyframe, type Micros, type Project, SECOND, newId } from './model';
 
 export const MIN_DURATION: Micros = SECOND / 10;
 
@@ -51,9 +52,20 @@ const positionAt = (c: Clip, offset: Micros): Micros =>
 
 /** 新片段的 id 對應到它是從哪個片段切出來的。 */
 type Lineage = Record<string, string>;
+const TINY: Micros = SECOND / 20;
+
+/** 把關鍵影格往前移；超出頭尾的保留（時間可以是負的），動畫曲線才會和原本完全一樣。 */
+export const shiftKeys = (keyframes: Keyframe[], by: Micros): Keyframe[] => (by ? keyframes.map((k) => ({ ...k, time: k.time - by })) : keyframes);
+export function shiftItemKeys(item: Item, by: Micros): Item {
+  if (!by) return item;
+  if ('keyframes' in item) return { ...item, keyframes: shiftKeys(item.keyframes, by) };
+  if (item.type === 'overlay') return { ...item, clip: { ...item.clip, keyframes: shiftKeys(item.clip.keyframes, by) } };
+  return item;
+}
 
 /**
  * 主軌改變後，把其他軌的東西搬到同一格畫面的新位置。
+ * 做法是把每個東西蓋住的那幾段素材找出來，看它們在新的主軌上落在哪裡。
  * 對應的畫面整段被剪掉時一起拿掉；配樂是鋪在整支影片下面的，不跟著動。
  */
 function follow(before: Project, clips: Clip[], lineage: Lineage = {}): Project {
@@ -61,61 +73,47 @@ function follow(before: Project, clips: Clip[], lineage: Lineage = {}): Project 
   const newSlots = layout(clips);
   const oldEnd = oldSlots.at(-1)?.end ?? 0;
 
-  const map = (time: Micros, edge: 'start' | 'end'): { time: Micros; clipId: string } | undefined => {
-    const slot = edge === 'start' ? slotAt(oldSlots, time) : slotAt(oldSlots, time - 1);
-    if (!slot) return undefined;
-    const position = positionAt(slot.clip, time - slot.start);
-    for (const s of newSlots) {
-      if (s.clip.id !== slot.clip.id && lineage[s.clip.id] !== slot.clip.id) continue;
-      const offset = offsetOf(s.clip, position);
-      const length = clipDuration(s.clip);
-      const inside = edge === 'start' ? offset >= 0 && offset < length : offset > 0 && offset <= length;
-      if (inside) return { time: s.start + offset, clipId: slot.clip.id };
+  /** 舊時間軸的 [from, to) 現在在哪裡。cut 是這一段開頭被剪掉多少。 */
+  const trace = (from: Micros, to: Micros) => {
+    const found: { start: Micros; end: Micros; cut: Micros }[] = [];
+    for (const old of oldSlots) {
+      const [a, b] = [Math.max(from, old.start), Math.min(to, old.end)];
+      if (b <= a) continue;
+      const ends = [positionAt(old.clip, a - old.start), positionAt(old.clip, b - old.start)];
+      const [low, high] = [Math.min(...ends), Math.max(...ends)];
+      for (const now of newSlots) {
+        if (now.clip.id !== old.clip.id && lineage[now.clip.id] !== old.clip.id) continue;
+        const [x, y] = [Math.max(low, now.clip.in), Math.min(high, now.clip.out)];
+        if (y <= x) continue;
+        const times = [now.start + offsetOf(now.clip, x), now.start + offsetOf(now.clip, y)];
+        const first = old.start + offsetOf(old.clip, old.clip.reverse ? y : x);
+        found.push({ start: Math.min(...times), end: Math.max(...times), cut: Math.max(0, first - from) });
+      }
     }
-    return undefined;
+    return found;
   };
 
   const items: Item[] = [];
   for (const item of before.items) {
     const end = item.start + item.duration;
     if (item.type === 'music' || item.start >= oldEnd) { items.push(item); continue; }
-    const a = map(item.start, 'start');
-    const b = map(Math.min(end, oldEnd), 'end');
-    if (!a && !b) {
-      // 頭尾都被剪掉，但中間可能還有畫面留著。
-      const survivor = oldSlots.filter((s) => s.start < end && s.end > item.start)
-        .flatMap((s) => newSlots.filter((n) => n.clip.id === s.clip.id || lineage[n.clip.id] === s.clip.id));
-      const inside = survivor.filter((n) => {
-        const old = oldSlots.find((s) => s.clip.id === (lineage[n.clip.id] ?? n.clip.id))!;
-        const from = old.start + offsetOf(old.clip, positionAt(n.clip, 0));
-        return from >= item.start && from + clipDuration(n.clip) <= end;
-      });
-      if (inside.length) {
-        const start = inside[0].start;
-        items.push({ ...item, start, duration: Math.min(item.duration, inside.at(-1)!.end - start) });
-      }
-      continue;
-    }
-    const media = item.type === 'voice' || item.type === 'overlay';
-    if (a && b && !media) {
-      const span = b.time - a.time;
-      const keep = span <= 0 || (span > item.duration && a.clipId !== b.clipId);
-      items.push({ ...item, start: a.time, duration: keep ? item.duration : span });
-    } else if (a) {
-      const slot = slotAt(newSlots, a.time)!;
-      items.push({ ...item, start: a.time, duration: media ? item.duration : Math.min(item.duration, slot.end - a.time) });
-    } else if (b) {
-      const slot = slotAt(newSlots, b.time - 1)!;
-      if (media) {
-        items.push({ ...item, start: slot.start });
-      } else {
-        const start = Math.max(slot.start, b.time - item.duration);
-        items.push({ ...item, start, duration: b.time - start });
-      }
-    }
+    const pieces = trace(item.start, Math.min(end, oldEnd));
+    if (!pieces.length) continue;
+    const first = pieces.reduce((a, b) => (b.cut < a.cut ? b : a));
+    if (item.type === 'voice' || item.type === 'overlay') { items.push({ ...item, start: first.start }); continue; }
+    // 中間沒有空隙就是同一段，長度跟著畫面走；被拆散時留在開頭那段的位置，長度不變。
+    const sorted = [...pieces].sort((a, b) => a.start - b.start);
+    let reach = sorted[0].end;
+    const whole = sorted.every((s) => { const joined = s.start <= reach + 1000; reach = Math.max(reach, s.end); return joined; });
+    const start = whole ? sorted[0].start : first.start;
+    const duration = whole ? reach - start + Math.max(0, end - oldEnd) : item.duration;
+    if (duration < TINY && duration < item.duration) continue;
+    items.push(shiftItemKeys({ ...item, start, duration }, first.cut));
   }
   return { ...before, clips, items };
 }
+/** 一次換掉好幾個片段的設定（例如套用主題），其他軌一起跟上。片段的 id 不能變。 */
+export const replaceClips = (p: Project, clips: Clip[]): Project => follow(p, clips);
 
 const find = (p: Project, id: string) => {
   const index = p.clips.findIndex((c) => c.id === id);
@@ -143,6 +141,10 @@ export function updateClip(p: Project, id: string, change: Partial<Clip>): Proje
   const { index, clip } = find(p, id);
   const next = { ...clip, ...change, id };
   if (next.out - next.in < MIN_DURATION * next.speed) throw new Error('片段太短');
+  const stretched = next.in !== clip.in || next.out !== clip.out || next.speed !== clip.speed || next.reverse !== clip.reverse;
+  // 照片沒有「素材的哪一格」，拉長縮短時關鍵影格留在原本的時間。
+  if (stretched && !change.keyframes && clip.keyframes.length && clip.freezeAt === undefined && p.media[clip.mediaId]?.kind !== 'image')
+    next.keyframes = clip.keyframes.map((k) => ({ ...k, time: offsetOf(next, positionAt(clip, k.time)) })).sort((a, b) => a.time - b.time);
   const clips = splice(p.clips, index, 1, next);
   const moved = next.in !== clip.in || next.out !== clip.out || next.speed !== clip.speed
     || next.reverse !== clip.reverse || next.transition !== clip.transition;
@@ -157,8 +159,7 @@ export function cut(clip: Clip, offset: Micros): [Clip, Clip] | undefined {
   const left: Clip = { ...clip, fadeOut: 0, animateOut: undefined, transition: undefined };
   const right: Clip = { ...clip, id: newId(), fadeIn: 0, animateIn: undefined };
   if (clip.reverse) { left.in = position; right.out = position; } else { left.out = position; right.in = position; }
-  left.keyframes = clip.keyframes.filter((k) => k.time <= offset);
-  right.keyframes = clip.keyframes.filter((k) => k.time >= offset).map((k) => ({ ...k, time: k.time - offset }));
+  right.keyframes = shiftKeys(clip.keyframes, offset);
   return [left, right];
 }
 
@@ -189,7 +190,8 @@ export function freezeAt(p: Project, time: Micros, duration: Micros = 3 * SECOND
   if (!slot) return p;
   const still: Clip = {
     ...slot.clip, id: newId(), in: 0, out: duration, speed: 1, reverse: false, muted: true, fadeIn: 0, fadeOut: 0,
-    freezeAt: sourceTime(slot.clip, time - slot.start), keyframes: [], animateIn: undefined, animateOut: undefined, transition: undefined,
+    freezeAt: sourceTime(slot.clip, time - slot.start), keyframes: [],
+    transform: transformAt(slot.clip.transform, slot.clip.keyframes, time - slot.start), animateIn: undefined, animateOut: undefined, transition: undefined,
   };
   const parts = cut(slot.clip, time - slot.start);
   if (!parts) {
@@ -204,7 +206,12 @@ export interface Range { start: Micros; end: Micros }
 /** 從整支影片剪掉幾段時間，用在刪除沒有聲音的段落。 */
 export function removeRanges(p: Project, ranges: Range[]): Project {
   let current = p;
-  for (const { start, end } of [...ranges].sort((a, b) => b.start - a.start)) {
+  for (const range of [...ranges].sort((a, b) => b.start - a.start)) {
+    // 離片段邊緣太近切不開，就對齊到那個邊緣。
+    const edges = layout(current.clips).flatMap((s) => [s.start, s.end]);
+    const align = (t: Micros) => edges.find((e) => Math.abs(e - t) < MIN_DURATION) ?? t;
+    const [start, end] = [align(range.start), align(range.end)];
+    if (end <= start) continue;
     const split = splitAt(splitAt(current, end), start);
     const doomed = layout(split.clips).filter((s) => s.start >= start && s.end <= end).map((s) => s.clip.id);
     current = doomed.length ? follow(split, split.clips.filter((c) => !doomed.includes(c.id))) : current;
@@ -212,11 +219,32 @@ export function removeRanges(p: Project, ranges: Range[]): Project {
   return current;
 }
 
-/** 找最近的吸附點；distance 由畫面的縮放倍率換算而來。 */
-export function snap(p: Project, time: Micros, distance: Micros, playhead: Micros, ignore?: string): Micros {
+/** 可以吸附的位置；index 之後的片段會跟著移動，不能拿來吸。 */
+export function snapPoints(p: Project, playhead: Micros, ignore?: string, index = Infinity): Micros[] {
   const points = [0, playhead];
-  for (const s of layout(p.clips)) if (s.clip.id !== ignore) points.push(s.start, s.end);
-  for (const i of p.items) if (i.id !== ignore) points.push(i.start, i.start + i.duration);
+  for (const s of layout(p.clips)) {
+    if (s.index < index) points.push(s.start, s.end);
+    else if (s.index === index) points.push(s.start);
+  }
+  for (const i of p.items) if (i.id !== ignore && (index === Infinity || i.type === 'music')) points.push(i.start, i.start + i.duration);
+  return points;
+}
+export function snap(points: Micros[], time: Micros, distance: Micros): Micros {
   const best = points.reduce((a, b) => (Math.abs(b - time) < Math.abs(a - time) ? b : a));
   return Math.abs(best - time) <= distance ? best : time;
+}
+/** 切開其他軌上的東西；兩邊的影格和進出場動畫都要各自分好。 */
+export function cutItem(item: Item, local: Micros): [Item, Item] {
+  const right = shiftItemKeys({ ...item, id: newId(), start: item.start + local, duration: item.duration - local } as Item, local);
+  const left = { ...item, duration: local } as Item;
+  if ('animateOut' in left) left.animateOut = undefined;
+  if ('animateIn' in right) right.animateIn = undefined;
+  if ('clip' in item && 'clip' in left && 'clip' in right) {
+    const { clip } = item;
+    const amount = Math.round(local * clip.speed);
+    const [a, b] = clip.reverse ? [{ in: clip.out - amount }, { out: clip.out - amount }] : [{ out: clip.in + amount }, { in: clip.in + amount }];
+    left.clip = { ...left.clip, ...a, fadeOut: 0, animateOut: undefined };
+    right.clip = { ...right.clip, ...b, id: newId(), fadeIn: 0, animateIn: undefined };
+  }
+  return [left, right];
 }

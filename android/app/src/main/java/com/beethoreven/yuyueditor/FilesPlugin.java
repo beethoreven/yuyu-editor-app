@@ -337,7 +337,6 @@ public class FilesPlugin extends Plugin {
             export.channel = new FileOutputStream(export.descriptor.getFileDescriptor()).getChannel();
             int handle = next.getAndIncrement();
             exports.put(handle, export);
-            awake(true);
             call.resolve(new JSObject().put("handle", handle));
         });
     }
@@ -369,7 +368,6 @@ public class FilesPlugin extends Plugin {
 
     @PluginMethod
     public void endExport(PluginCall call) {
-        awake(false);
         attempt(call, () -> {
             Export export = exports.remove(call.getInt("handle", 0));
             if (export == null) throw new IOException("輸出已經結束");
@@ -394,12 +392,18 @@ public class FilesPlugin extends Plugin {
         });
     }
 
-    /** 輸出時螢幕不要自己關掉，關掉系統就會暫停處理。 */
-    private void awake(boolean on) {
+    private int holds = 0;
+
+    /** 費時的工作期間螢幕不要自己關掉，關掉系統就會暫停處理。 */
+    @PluginMethod
+    public void awake(PluginCall call) {
         getActivity().runOnUiThread(() -> {
+            holds = Math.max(0, holds + (call.getBoolean("on", false) ? 1 : -1));
+            boolean on = holds > 0;
             if (on) getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             else getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         });
+        call.resolve();
     }
 
     @PluginMethod

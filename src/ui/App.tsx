@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { loadProject } from '../core/autosave';
 import type { Platform } from '../platform/platform';
+import { Dialog } from './controls';
 import { EditorScreen } from './EditorScreen';
 import { Home } from './Home';
 import { Editor } from './store';
@@ -17,14 +18,17 @@ export function App({ platform }: { platform: Platform }) {
       if (recovered) next.say('上次沒有正常結束，已經幫你接回最後的內容');
     } catch (e) { setError((e as Error).message); }
   };
-  const close = async () => {
+  const [unsaved, setUnsaved] = useState(false);
+  const close = async (force = false) => {
     const old = editor!;
-    await old.flush();
+    if (!(await old.flush()) && !force) { setUnsaved(true); return; }
+    setUnsaved(false);
+    if (force) old.discard();
     setEditor(undefined);
     await old.close();
   };
   useEffect(() => {
-    const flush = () => editor?.flush();
+    const flush = () => editor?.flush() ?? true;
     Object.assign(window, { yuyuEditorFlush: flush });
     const hidden = () => { if (document.hidden) void flush(); };
     document.addEventListener('visibilitychange', hidden);
@@ -48,6 +52,16 @@ export function App({ platform }: { platform: Platform }) {
   }, [editor]);
 
   return editor
-    ? <EditorScreen key={editor.id} editor={editor} onClose={() => void close()} />
+    ? (
+      <>
+        <EditorScreen key={editor.id} editor={editor} onClose={() => void close()} />
+        {unsaved && (
+          <Dialog title="最後的改動還沒存好" onClose={() => setUnsaved(false)}>
+            <p>可能是磁碟空間不夠，或專案所在的磁碟拔掉了。處理好之後按「再存一次」。</p>
+            <div className="row end"><button className="button danger" onClick={() => void close(true)}>不存了，直接離開</button><button className="button primary" onClick={() => void close()}>再存一次</button></div>
+          </Dialog>
+        )}
+      </>
+    )
     : <Home platform={platform} onOpen={open} error={error} onError={setError} />;
 }

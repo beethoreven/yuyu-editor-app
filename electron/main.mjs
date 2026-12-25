@@ -1,4 +1,5 @@
-import { BrowserWindow, Menu, app, dialog, ipcMain, net, protocol, safeStorage, shell, systemPreferences } from 'electron';
+import { BrowserWindow, Menu, app, dialog, ipcMain, net, powerSaveBlocker, protocol, safeStorage, shell, systemPreferences } from 'electron';
+import { rm } from 'node:fs/promises';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createFiles } from './files.mjs';
@@ -18,14 +19,25 @@ export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'),
   });
   let win;
   const data = app.getPath('userData');
+  const files = createFiles({ root, exports: exportDir, dialog: dialogs, shell });
+  const temp = join(app.getPath('temp'), 'yuyu-editor');
+  // 上次沒有正常結束時留下的聲音暫存檔。
+  if (app.hasSingleInstanceLock()) await rm(temp, { recursive: true, force: true });
+  let holds = 0;
+  let blocker;
   const actions = {
-    ...createFiles({ root, exports: exportDir, dialog: dialogs, shell }),
+    ...files.actions,
     ...createSpeech({
-      models: join(data, 'models'), temp: join(app.getPath('temp'), 'yuyu-editor'), fetchModel,
+      models: join(data, 'models'), temp, fetchModel,
       binary: app.isPackaged ? join(process.resourcesPath, 'yuyu_speech') : join(import.meta.dirname, `../build/native/yuyu_speech-${process.arch}`),
       report: (name, ratio) => { if (win && !win.isDestroyed()) win.webContents.send('yuyu-editor:progress', name, ratio); },
     }),
     ...createClaude({ path: join(data, 'claude.key'), cipher, connect }),
+    'power:awake': (on) => {
+      holds = Math.max(0, holds + (on ? 1 : -1));
+      if (holds && blocker === undefined) blocker = powerSaveBlocker.start('prevent-app-suspension');
+      if (!holds && blocker !== undefined) { powerSaveBlocker.stop(blocker); blocker = undefined; }
+    },
     // Mac 第一次用麥克風要先問系統。
     'microphone:ask': () => microphone(),
   };
@@ -47,14 +59,24 @@ export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'),
   win.webContents.session.setPermissionRequestHandler((_, permission, done, details) => done(permission === 'media' && !details.mediaTypes?.includes('video')));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  // 關視窗前讓介面把最後的改動存完。
-  let saved = false;
+  // 關視窗前讓介面把最後的改動存完；存不了或還在輸出時先問過使用者。
+  let closing = false;
+  let leaving = false;
+  const ask = async (message, detail) => (await dialogs.showMessageBox(win, { type: 'warning', message, detail, buttons: ['先不要', '離開'], defaultId: 0, cancelId: 0 })).response === 1;
+  const leave = async () => {
+    if (files.unfinished.any() && !(await ask('影片還在輸出，確定要離開嗎？', '離開後這次輸出會取消。'))) return false;
+    const late = new Promise((resolve) => setTimeout(resolve, 5000, 'late'));
+    const saved = await Promise.race([win.webContents.executeJavaScript('window.yuyuEditorFlush?.() ?? true').catch(() => 'late'), late]);
+    if (saved === false && !(await ask('最後的改動沒有存成功，確定要離開嗎？', '可能是磁碟空間不夠，或專案所在的磁碟拔掉了。'))) return false;
+    await files.unfinished.clear();
+    return true;
+  };
   win.on('close', (e) => {
-    if (saved || win.webContents.isCrashed()) return;
+    if (leaving || win.webContents.isCrashed()) return;
     e.preventDefault();
-    const done = () => { saved = true; if (!win.isDestroyed()) win.close(); };
-    const limit = setTimeout(done, 5000);
-    win.webContents.executeJavaScript('window.yuyuEditorFlush?.()').catch(() => {}).finally(() => { clearTimeout(limit); done(); });
+    if (closing) return;
+    closing = true;
+    leave().catch(() => true).then((yes) => { closing = false; if (yes && !win.isDestroyed()) { leaving = true; win.close(); } });
   });
   app.on('window-all-closed', () => app.quit());
   app.on('second-instance', () => { win.show(); win.focus(); });

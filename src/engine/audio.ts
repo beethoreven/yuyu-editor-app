@@ -74,13 +74,31 @@ async function* chunks(pool: MediaPool, p: Project, s: SoundPiece, from: number,
   if (last) yield last;
 }
 
+type Chunk = { buffer: AudioBuffer; offset: number; rate: number };
+/** 分段輸出時，每個片段的解碼和變速要接著上一段繼續，重新開始的話接縫會有雜音。 */
+type Carry = Map<Clip, { source: AsyncGenerator<Chunk>; waiting: Chunk[]; ended: boolean }>;
+async function* carried(carry: Carry, pool: MediaPool, p: Project, s: SoundPiece, until: number): AsyncGenerator<Chunk> {
+  let state = carry.get(s.clip);
+  if (!state) carry.set(s.clip, (state = { source: chunks(pool, p, s, 0, s.duration / SECOND), waiting: [], ended: false }));
+  const keep: Chunk[] = [];
+  const end = (c: Chunk) => c.offset + c.buffer.duration / c.rate;
+  for (const c of state.waiting) { if (end(c) > until) keep.push(c); if (c.offset < until) yield c; }
+  while (!state.ended && !keep.some((c) => c.offset >= until)) {
+    const next = await state.source.next();
+    if (next.done) { state.ended = true; break; }
+    if (end(next.value) > until) keep.push(next.value);
+    if (next.value.offset < until) yield next.value;
+  }
+  state.waiting = keep;
+}
+
 /**
  * 把 [from, to) 的聲音排進 ctx；時間軸的 from 對應 ctx 的 base 秒。
  * wait 讓即時播放可以邊播邊解碼，回傳 false 就停止。
  */
 async function schedule(
   ctx: BaseAudioContext, out: AudioNode, pool: MediaPool, p: Project, from: Micros, to: Micros, base: number,
-  wait?: (when: number) => Promise<boolean>,
+  wait?: (when: number) => Promise<boolean>, carry?: Carry,
 ): Promise<void> {
   await Promise.all(soundPieces(p).map(async (s) => {
     const begin = Math.max(from, s.start);
@@ -94,7 +112,7 @@ async function schedule(
     gain.gain.setValueAtTime(gainAt(s, first), Math.max(0, time(first)));
     for (const point of [s.fadeIn, s.duration - s.fadeOut, last].sort((x, y) => x - y))
       if (point > first && point <= last) gain.gain.linearRampToValueAtTime(gainAt(s, point), time(point));
-    for await (const { buffer, offset, rate } of chunks(pool, p, s, first / SECOND, last / SECOND)) {
+    for await (const { buffer, offset, rate } of carry ? carried(carry, pool, p, s, last / SECOND) : chunks(pool, p, s, first / SECOND, last / SECOND)) {
       const when = time(offset * SECOND);
       if (wait && !(await wait(when))) return;
       // 這一塊比範圍早開始，或解碼來不及時，跳過已經過去的部分。
@@ -122,11 +140,14 @@ export class LiveAudio {
 
   async start(p: Project, from: Micros): Promise<void> {
     this.stop();
-    await this.ctx.resume();
+    // 先登記再等，連續呼叫或等待中按暫停時，才停得掉這一次。
     const run = { out: this.ctx.createGain(), stopped: false };
     run.out.connect(this.ctx.destination);
     this.run = run;
+    this.origin = Infinity;
     this.from = from;
+    await this.ctx.resume();
+    if (run.stopped) return;
     this.origin = this.ctx.currentTime + 0.12;
     const wait = async (when: number) => {
       while (!run.stopped && when > this.ctx.currentTime + 1.5) await new Promise((r) => setTimeout(r, 100));
@@ -151,10 +172,11 @@ export class LiveAudio {
 /** 輸出用：一次算一小段，長影片也不會佔滿記憶體。 */
 export async function* renderAudio(pool: MediaPool, p: Project, seconds = 10, channels = 2, RATE = 48000): AsyncGenerator<AudioBuffer> {
   const total = totalDuration(p);
+  const carry: Carry = new Map();
   for (let from = 0; from < total; from += seconds * SECOND) {
     const to = Math.min(total, from + seconds * SECOND);
     const ctx = new OfflineAudioContext(channels, Math.max(1, Math.round(((to - from) / SECOND) * RATE)), RATE);
-    await schedule(ctx, ctx.destination, pool, p, from, to, 0);
+    await schedule(ctx, ctx.destination, pool, p, from, to, 0, undefined, carry);
     yield await ctx.startRendering();
   }
 }

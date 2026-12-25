@@ -41,6 +41,7 @@ export class Autosaver {
   private pending: Project | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> | undefined;
+  private failures = 0;
   constructor(private folder: ProjectFolder, private onError: (e: unknown) => void, private delay = 400) {}
 
   schedule(project: Project): void {
@@ -48,21 +49,27 @@ export class Autosaver {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), this.delay);
   }
-  /** 離開編輯畫面或 App 退到背景時呼叫。 */
-  flush(): Promise<void> {
+  /** 離開編輯畫面或 App 退到背景時呼叫。回傳 false 代表還有內容沒存成功。 */
+  async flush(): Promise<boolean> {
     clearTimeout(this.timer);
     this.running ??= this.drain().finally(() => { this.running = undefined; });
-    return this.running;
+    await this.running;
+    return !this.pending;
   }
+  /** 使用者決定放棄沒存成功的內容。 */
+  stop(): void { clearTimeout(this.timer); this.pending = undefined; }
   private async drain(): Promise<void> {
     while (this.pending) {
       const project = this.pending;
       this.pending = undefined;
       try {
         await saveProject(this.folder, project);
+        this.failures = 0;
       } catch (e) {
         this.pending ??= project;
         this.onError(e);
+        // 可能只是暫時的（磁碟忙、空間剛好滿），過一會兒再試，間隔逐漸拉長。
+        this.timer = setTimeout(() => void this.flush(), Math.min(60_000, 3000 * 2 ** this.failures++));
         return;
       }
     }

@@ -31,6 +31,8 @@ export interface Platform {
   /** 把大檔案一段一段寫進專案資料夾。 */
   place(id: string, name: string): Promise<FileWriter>;
   saveText(name: string, text: string): Promise<SavedFile | undefined>;
+  /** 費時的工作期間不要讓螢幕關掉；開和關要成對呼叫。 */
+  awake(on: boolean): void;
   speech: Speech;
   claude: Claude;
   /** 使用者不同意時回傳 false。 */

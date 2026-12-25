@@ -52,6 +52,7 @@ export const desktop = (): Platform => {
       const path = await call('files:save-text', name, text);
       return path && { label: path, reveal: () => void call('files:reveal', path) };
     },
+    awake: (on) => void call('power:awake', on),
     speech: {
       installed: (models) => call('speech:installed', models),
       download: (model, listener) => watching(`download:${model.id}`, listener, () => call('speech:download', model)),
@@ -59,7 +60,9 @@ export const desktop = (): Platform => {
       remove: (id) => call('speech:remove', id),
       transcribe: async (model, sound, listener) => {
         const id = await call('speech:begin');
-        for await (const part of sound) await call('speech:append', id, new Uint8Array(part.buffer, part.byteOffset, part.byteLength));
+        try {
+          for await (const part of sound) await call('speech:append', id, new Uint8Array(part.buffer, part.byteOffset, part.byteLength));
+        } catch (e) { await call('speech:discard', id); throw e; }
         return watching('speech', listener, () => call('speech:run', id, model.id, model.prompt));
       },
       cancel: () => void call('speech:cancel'),

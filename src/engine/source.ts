@@ -40,7 +40,7 @@ export async function describeMedia(bytes: ByteSource, name: string, location: s
     if (video) {
       if (!(await video.canDecode())) throw new UnsupportedMediaError(`這台裝置無法解碼這支影片（${await video.getCodec() ?? '未知格式'}）：${name}`);
       return {
-        ...base, kind: 'video', duration: Math.floor(await video.computeDuration() * SECOND),
+        ...base, kind: 'video', duration: Math.floor((await video.computeDuration() - await video.getFirstTimestamp()) * SECOND),
         width: await video.getDisplayWidth(), height: await video.getDisplayHeight(), hasAudio,
       };
     }

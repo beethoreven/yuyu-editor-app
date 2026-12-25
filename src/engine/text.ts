@@ -1,6 +1,8 @@
 import type { TextStyle } from '../core/model';
 import type { TextLayer } from '../core/scene';
 
+/** 字型換了，同樣的內容也要當成新的圖。 */
+let version = 0;
 const cache = new Map<string, { canvas: OffscreenCanvas; stamp: string }>();
 
 const NOT_FIRST = /^[，。、；：？！）」』】》〉…～%,.;:?!)\]}]/;
@@ -32,7 +34,7 @@ export const fontOf = (s: TextStyle, px: number): string => `${px}px "${s.font}"
 export function drawText(t: TextLayer, width: number, height: number): { canvas: OffscreenCanvas; stamp: string } | undefined {
   if (!t.text.trim()) return undefined;
   const s = t.style;
-  const stamp = JSON.stringify([t.text, s, width, height]);
+  const stamp = JSON.stringify([t.text, s, width, height, version]);
   const hit = cache.get(stamp);
   if (hit) return hit;
   const px = s.size * Math.min(width, height);
@@ -78,4 +80,4 @@ export function drawText(t: TextLayer, width: number, height: number): { canvas:
   return made;
 }
 /** 字型載入後要重畫，否則會一直用到替代字型的舊圖。 */
-export const clearTextCache = (): void => cache.clear();
+export const clearTextCache = (): void => { version++; cache.clear(); };

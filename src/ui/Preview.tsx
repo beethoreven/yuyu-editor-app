@@ -105,15 +105,19 @@ function boxes(p: Project, time: number, width: number, height: number): Box[] {
   return out;
 }
 
-function pickAt(e: Editor, x: PointerEvent<HTMLCanvasElement>, width: number, height: number) {
-  const r = x.currentTarget.getBoundingClientRect();
+/** 某個點上最上面的東西。 */
+function hitAt(e: Editor, x: { clientX: number; clientY: number }, screen: Element, width: number, height: number): Box | undefined {
+  const r = screen.getBoundingClientRect();
   const [px, py] = [x.clientX - r.left, x.clientY - r.top];
-  const hit = boxes(e.project, e.player?.time ?? 0, width, height).findLast((b) => {
+  return boxes(e.project, e.player?.time ?? 0, width, height).findLast((b) => {
     const a = (-b.transform.rotation * Math.PI) / 180;
     const [dx, dy] = [px - b.transform.x * width, py - b.transform.y * height];
     const [u, v] = [dx * Math.cos(a) - dy * Math.sin(a), dx * Math.sin(a) + dy * Math.cos(a)];
     return Math.abs(u) <= (b.width * b.transform.scale) / 2 && Math.abs(v) <= (b.height * b.transform.scale) / 2;
   });
+}
+function pickAt(e: Editor, x: PointerEvent<HTMLElement>, width: number, height: number) {
+  const hit = hitAt(e, x, x.currentTarget.closest('.screen')!, width, height);
   e.player?.pause();
   if (hit?.id !== e.selection?.id) e.select(hit && { type: hit.type, id: hit.id });
 }
@@ -147,7 +151,12 @@ function Handles({ width, height }: { width: number; height: number }) {
   const turn = (r: number) => { const near = Math.round(r / 90) * 90; return Math.abs(r - near) < 4 ? near : r; };
 
   const body = {
-    onPointerDown: (x: PointerEvent<HTMLElement>) => { x.currentTarget.setPointerCapture(x.pointerId); fingers.current.set(x.pointerId, { x: x.clientX, y: x.clientY }); begin(); },
+    onPointerDown: (x: PointerEvent<HTMLElement>) => {
+      // 選取框常常蓋住整個畫面，點到疊在上面的文字或貼紙時要改選它。
+      const hit = hitAt(e, x, x.currentTarget.closest('.screen')!, width, height);
+      if (hit && hit.id !== box.id) { e.select({ type: hit.type, id: hit.id }); return; }
+      x.currentTarget.setPointerCapture(x.pointerId); fingers.current.set(x.pointerId, { x: x.clientX, y: x.clientY }); begin();
+    },
     onPointerMove: (x: PointerEvent<HTMLElement>) => {
       if (!start.current || !fingers.current.has(x.pointerId)) return;
       fingers.current.set(x.pointerId, { x: x.clientX, y: x.clientY });

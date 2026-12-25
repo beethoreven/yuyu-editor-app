@@ -19,7 +19,8 @@ export function SpeechModels({ platform, onReady }: { platform: Platform; onRead
   const download = async (m: SpeechModel) => {
     setError(undefined);
     setLoading((l) => ({ ...l, [m.id]: 0 }));
-    try { await platform.speech.download(m, (r) => setLoading((l) => ({ ...l, [m.id]: r }))); } catch (e) { if ((e as Error).message !== '已取消') setError((e as Error).message); }
+    platform.awake(true);
+    try { await platform.speech.download(m, (r) => setLoading((l) => ({ ...l, [m.id]: r }))); } catch (e) { if ((e as Error).message !== '已取消') setError((e as Error).message); } finally { platform.awake(false); }
     setLoading(({ [m.id]: _, ...rest }) => rest);
     await refresh();
   };

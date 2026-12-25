@@ -39,7 +39,14 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
   const need = (h) => { const x = handles.get(h); if (!x) throw new Error('檔案已經關閉'); return x; };
   const register = (entry) => { handles.set(nextHandle, entry); return nextHandle++; };
 
-  return {
+  /** 還沒寫完的輸出。關視窗前要問過使用者，離開時把寫到一半的檔案清掉。 */
+  const unfinished = {
+    any: () => [...handles.values()].some((h) => h.temp),
+    async clear() {
+      for (const [id, { file, temp }] of handles) if (temp) { handles.delete(id); await file.close().catch(() => {}); await rm(temp, { force: true }); }
+    },
+  };
+  const actions = {
     async 'projects:list'() {
       await mkdir(root, { recursive: true });
       const found = [];
@@ -47,7 +54,9 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
         if (!entry.isDirectory()) continue;
         const text = await optional(readFile(join(root, entry.name, 'project.json'), 'utf8'))
           ?? await optional(readFile(join(root, entry.name, 'project.previous.json'), 'utf8'));
-        if (text !== undefined) found.push({ id: entry.name, text, cover: await optional(readFile(join(root, entry.name, 'cover.jpg'))) });
+        if (text === undefined) continue;
+        allow(text);
+        found.push({ id: entry.name, text, cover: await optional(readFile(join(root, entry.name, 'cover.jpg'))) });
       }
       return found;
     },
@@ -135,4 +144,5 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
       if (keep) await rename(temp, path); else await rm(temp, { force: true });
     },
   };
+  return { actions, unfinished };
 }

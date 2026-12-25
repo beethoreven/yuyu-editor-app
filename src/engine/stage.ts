@@ -7,11 +7,13 @@ import { needFont } from './fonts';
 import { Renderer } from './renderer';
 import { type StickerFrame, stickerAt } from './stickers';
 
+const MAX_READERS = 6;
 /** 取得某一刻需要的畫面並畫出來。 */
 export class Stage {
   readonly renderer: Renderer;
   private readers = new Map<string, { reader: FrameReader; location: string; used: number }>();
   private tick = 0;
+  private idle: ReturnType<typeof setTimeout> | undefined;
   /** 打不開的素材，介面用來提示使用者重新指定位置。 */
   readonly broken = new Map<string, unknown>();
 
@@ -97,9 +99,18 @@ export class Stage {
   }
 
   private sweep(): void {
-    for (const [key, r] of this.readers) if (this.tick - r.used > 60) { r.reader.close(); this.readers.delete(key); }
+    this.trim(MAX_READERS, 60);
+    // 停下來之後只留眼前這一格需要的，把解碼器還給系統。
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.trim(0, 0), 4000);
+  }
+  /** 關掉太久沒用的讀取器；裝置能同時開的解碼器有限，數量也要設上限。這一格正在用的不動。 */
+  private trim(most: number, age: number): void {
+    const old = [...this.readers].filter(([, r]) => r.used < this.tick).sort((a, b) => a[1].used - b[1].used);
+    for (const [key, r] of old) if (this.tick - r.used > age || this.readers.size > most) { r.reader.close(); this.readers.delete(key); }
   }
   dispose(): void {
+    clearTimeout(this.idle);
     for (const r of this.readers.values()) r.reader.close();
     this.readers.clear();
     this.renderer.dispose();

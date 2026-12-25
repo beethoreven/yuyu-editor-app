@@ -47,7 +47,8 @@ export function Home({ platform, onOpen, error, onError }: {
     busy.current = true;
     onError(undefined);
     setNote(undefined);
-    try { await job(); } catch (e) { onError((e as Error).message); } finally { busy.current = false; }
+    platform.awake(true);
+    try { await job(); } catch (e) { onError((e as Error).message); } finally { platform.awake(false); busy.current = false; }
   };
   useEffect(() => { void run(refresh); }, [refresh]);
 

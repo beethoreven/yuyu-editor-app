@@ -58,10 +58,19 @@ export function RecordPanel() {
   useEffect(() => { if (playing) started.current = true; else if (started.current) { started.current = false; active.current?.stop(); } }, [playing]);
   useEffect(() => () => active.current?.stop(), []);
 
+  const state = useRef<'idle' | 'starting' | 'gone'>('idle');
+  useEffect(() => { state.current = 'idle'; return () => { state.current = 'gone'; }; }, []);
   const start = async () => {
+    if (state.current !== 'idle' || run) return;
+    state.current = 'starting';
+    let stream: MediaStream | undefined;
+    const release = () => stream?.getTracks().forEach((t) => t.stop());
+    // 等待期間面板可能已經關掉，這時候就不要開始錄。
+    const gone = () => (state.current as string) === 'gone';
     try {
       if (!(await e.platform.askMicrophone())) throw new Error('沒有麥克風的使用權限，請到系統設定打開');
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => { throw new Error('無法使用麥克風，請檢查權限'); });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => { throw new Error('無法使用麥克風，請檢查權限'); });
+      if (gone()) { release(); return; }
       const total = totalDuration(e.project);
       if ((e.player?.time ?? 0) >= total - SECOND / 10) e.player?.seek(0);
       const from = e.player?.time ?? 0;
@@ -69,14 +78,15 @@ export function RecordPanel() {
       const parts: Blob[] = [];
       let lead = 0;
       recorder.ondataavailable = (x) => parts.push(x.data);
-      recorder.onstop = () => { for (const t of stream.getTracks()) t.stop(); setRun(undefined); void act.addVoice(e, new Blob(parts, { type: recorder.mimeType }), from, lead); };
+      recorder.onstop = () => { release(); setRun(undefined); void act.addVoice(e, new Blob(parts, { type: recorder.mimeType }), from, lead); };
       await new Promise((ok) => { recorder.onstart = ok; recorder.start(1000); });
+      if (gone()) { recorder.onstop = null; recorder.stop(); release(); return; }
       const began = performance.now();
       setRun({ from, stop: () => { if (recorder.state !== 'inactive') recorder.stop(); e.player?.pause(); } });
       await e.player?.play();
       // 錄音比播放早開始，多錄的那一小段要剪掉，聲音才對得上畫面。
       lead = Math.round((performance.now() - began) * 1000) + 120_000;
-    } catch (x) { e.fail(x); }
+    } catch (x) { release(); e.fail(x); } finally { if (!gone()) state.current = 'idle'; }
   };
   return (
     <div className="record">
@@ -113,19 +123,21 @@ export function KeyframePanel() {
   const a = animated(e);
   if (!a) return null;
   const local = Math.max(0, Math.min(a.duration, now - a.start));
-  const here = a.keyframes.find((k) => Math.abs(k.time - local) < SECOND / 40);
+  // 剪掉的部分還留著影格，讓動畫保持原樣，但不列出來。
+  const seen = a.keyframes.filter((k) => k.time >= 0 && k.time <= a.duration);
+  const here = seen.find((k) => Math.abs(k.time - local) < SECOND / 40);
   const go = (k: Keyframe | undefined) => { if (k) { e.player?.pause(); e.player?.seek(a.start + k.time); } };
   const add = () => { const { flip: _, ...values } = transformAt(a.transform, a.keyframes, local); a.set({ keyframes: setKeyframe(a.keyframes, local, values) }); };
   return (
     <>
       <p className="note">在兩個時間點各加一格，把東西移到不同的位置或大小，中間就會自己慢慢變過去。</p>
       <div className="row">
-        <button className="icon" aria-label="上一格" disabled={!a.keyframes.some((k) => k.time < local - 1000)} onClick={() => go(a.keyframes.findLast((k) => k.time < local - 1000))}><ChevronLeft size={22} /></button>
+        <button className="icon" aria-label="上一格" disabled={!seen.some((k) => k.time < local - 1000)} onClick={() => go(seen.findLast((k) => k.time < local - 1000))}><ChevronLeft size={22} /></button>
         {here ? <button className="button" onClick={() => a.set({ keyframes: a.keyframes.filter((k) => k !== here) })}>刪掉這一格</button> : <button className="button primary" onClick={add}><Plus size={18} />在這裡加一格</button>}
-        <button className="icon" aria-label="下一格" disabled={!a.keyframes.some((k) => k.time > local + 1000)} onClick={() => go(a.keyframes.find((k) => k.time > local + 1000))}><ChevronRight size={22} /></button>
+        <button className="icon" aria-label="下一格" disabled={!seen.some((k) => k.time > local + 1000)} onClick={() => go(seen.find((k) => k.time > local + 1000))}><ChevronRight size={22} /></button>
         {!!a.keyframes.length && <button className="button small" onClick={() => a.set({ keyframes: [] })}>全部清掉</button>}
       </div>
-      <p className="note">目前有 {a.keyframes.length} 格</p>
+      <p className="note">目前有 {seen.length} 格</p>
     </>
   );
 }

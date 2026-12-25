@@ -60,6 +60,13 @@ export function createSpeech({ models, temp, binary, report, fetchModel = fetch 
       recordings.set(id, { path, handle: await open(path, 'w') });
       return id;
     },
+    /** 取出聲音的途中取消時，把暫存檔清掉。 */
+    async 'speech:discard'(id) {
+      const entry = recordings.get(id);
+      recordings.delete(id);
+      await entry?.handle.close();
+      if (entry) await rm(entry.path, { force: true });
+    },
     'speech:append': async (id, data) => { await recordings.get(id).handle.write(data); },
     async 'speech:run'(id, model, prompt) {
       const { path, handle } = recordings.get(id);

@@ -59,14 +59,23 @@ export class Editor {
     return () => { player.dispose(); if (this.player === player) this.player = undefined; };
   }
 
-  /** 所有編輯都走這裡。tag 相同的連續改動合成一步復原。 */
+  private drag: { tag: string; base: Project; last: Project } | undefined;
+  /**
+   * 所有編輯都走這裡。tag 相同的連續改動合成一步復原，而且每次都從開始時的內容重算，
+   * 拖過頭再拖回來才不會把經過的字幕弄丟。中途有別的改動進來（例如去背完成）就換新的起點。
+   */
   edit = (change: (p: Project) => Project, tag?: string): void => {
     try {
-      const next = change(this.project);
-      if (next !== this.project) this.history.push({ ...next, modifiedAt: new Date().toISOString() }, tag);
+      const same = tag && this.drag?.tag === tag && this.drag.last === this.project;
+      const base = same ? this.drag!.base : this.project;
+      const changed = change(base);
+      if (changed === base && !same) return;
+      const next = { ...changed, modifiedAt: new Date().toISOString() };
+      this.drag = tag ? { tag, base, last: next } : undefined;
+      this.history.push(next, tag);
     } catch (e) { this.fail(e); }
   };
-  settle = (): void => this.history.settle();
+  settle = (): void => { this.drag = undefined; this.history.settle(); };
 
   select = (selection: Selection, panel?: PanelName): void => {
     this.selection = selection;
@@ -106,10 +115,11 @@ export class Editor {
     const control = new AbortController();
     this.job = { title, ratio: 0, cancel: () => control.abort() };
     this.emit();
+    this.platform.awake(true);
     let shown = 0;
     try {
       await run((ratio) => { const now = performance.now(); if (this.job && now - shown > 150) { shown = now; this.job = { ...this.job, ratio }; this.emit(); } }, control.signal);
-    } catch (e) { if (!control.signal.aborted) this.fail(e); } finally { this.job = undefined; this.emit(); }
+    } catch (e) { if (!control.signal.aborted) this.fail(e); } finally { this.platform.awake(false); this.job = undefined; this.emit(); }
   };
 
   say = (text: string, action?: { label: string; run(): void }): void => {
@@ -120,7 +130,9 @@ export class Editor {
   };
   fail = (e: unknown): void => { console.error(e); this.say((e as Error)?.message ?? String(e)); };
 
-  flush = async (): Promise<void> => { await this.saver.flush(); };
+  /** 回傳 false 代表還有內容沒存成功。 */
+  flush = (): Promise<boolean> => this.saver.flush();
+  discard = (): void => this.saver.stop();
   async close(): Promise<void> {
     this.job?.cancel();
     await this.flush();

@@ -78,7 +78,7 @@ export function sceneAt(p: Project, time: Micros): Scene {
     }
   }
   for (const item of p.items) {
-    const local = time - item.start;
+    const local = (end ? at : time) - item.start;
     if (local < 0 || local >= item.duration) continue;
     switch (item.type) {
       case 'effect':

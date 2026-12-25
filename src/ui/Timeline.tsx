@@ -2,7 +2,7 @@ import { AudioLines, Blend, Mic, Music2, Plus, Volume2, VolumeX, Wand2 } from 'l
 import { type CSSProperties, type PointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { STICKERS } from '../assets/catalog';
 import { type Clip, type Item, type Keyframe, type Media, SECOND } from '../core/model';
-import { MIN_DURATION, type Slot, layout, moveClip, snap, totalDuration, updateClip } from '../core/timeline';
+import { MIN_DURATION, type Slot, layout, moveClip, shiftItemKeys, snap, snapPoints, totalDuration, updateClip } from '../core/timeline';
 import { EFFECTS } from '../engine/looks';
 import * as act from './actions';
 import { clock } from './controls';
@@ -73,6 +73,8 @@ export function Timeline() {
     const touches = { distance: 0, zoom: 0 };
     const span = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const touch = (x: TouchEvent) => {
+      // 片段浮起來時正在換順序，不能讓瀏覽器拿去捲動。
+      if (el.dataset.lifting) { x.preventDefault(); return; }
       if (x.touches.length !== 2) { touches.distance = 0; player?.pause(); return; }
       x.preventDefault();
       if (!touches.distance) { touches.distance = span(x.touches); touches.zoom = zoomNow.current; }
@@ -85,11 +87,20 @@ export function Timeline() {
   const zoomNow = useRef(zoom);
   zoomNow.current = zoom;
 
+  const [sorting, setSorting] = useState<{ id: string; x: number }>();
+  const target = useRef(0);
+  // 拖曳中的事件處理函式是按下那一刻建立的，要用參照才拿得到最新的狀態。
+  const held = useRef<string>(undefined);
+  const sort: OnSort = (state, done) => {
+    if (!state && done && held.current) { const id = held.current; e.edit((p) => moveClip(p, id, target.current)); }
+    held.current = state?.id;
+    setSorting(state);
+  };
   const slots = layout(project.clips);
   const rows = lanes(project.items);
   return (
     <section className="timeline" aria-label="時間軸">
-      <div className="scroll" ref={scroll} onScroll={scrolled} onPointerDown={(x) => { if ((x.target as HTMLElement).dataset.empty !== undefined) { player?.pause(); e.select(undefined); } }}>
+      <div className="scroll" ref={scroll} onScroll={scrolled} onPointerDown={() => player?.pause()} onClick={(x) => { if ((x.target as HTMLElement).dataset.empty !== undefined) e.select(undefined); }}>
         <div className="content" data-empty style={{ width: total * pixels, marginInline: '50%' }}>
           <Ruler zoom={zoom} total={total} view={view} onSeek={(t) => { player?.pause(); player?.seek(t); }} />
           <div className="track main" data-empty style={{ height: TRACK }}>
@@ -98,7 +109,7 @@ export function Timeline() {
                 {project.originalSound ? <Volume2 size={18} /> : <VolumeX size={18} />}原聲
               </button>
             )}
-            {slots.map((s) => <MainClip key={s.clip.id} slot={s} pixels={pixels} view={view} slots={slots} />)}
+            {slots.map((s) => <MainClip key={s.clip.id} slot={s} pixels={pixels} view={view} onSort={sort} />)}
             {slots.slice(0, -1).map((s) => <Joint key={s.clip.id} slot={s} pixels={pixels} />)}
           </div>
           {rows.map((r, i) => (
@@ -108,6 +119,7 @@ export function Timeline() {
           ))}
         </div>
       </div>
+      {sorting && <Sorter clips={project.clips} id={sorting.id} x={sorting.x} target={target} />}
       <i className="playhead" />
       {!!project.clips.length && (
           <button className="add" aria-label="加入影片或照片" onClick={() => void act.addClips(e)}><Plus size={22} strokeWidth={2.6} /></button>
@@ -125,6 +137,41 @@ function Ruler({ zoom, total, view, onSeek }: { zoom: number; total: number; vie
       {Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => (from + i) * step).map((s) => (
         <span key={s} style={{ left: s * zoom }}>{clock(Math.round(s * SECOND), step < 1)}</span>
       ))}
+    </div>
+  );
+}
+
+type OnSort = (state: { id: string; x: number } | undefined, done?: boolean) => void;
+const TILE = 62;
+/** 換順序時所有片段縮成一樣大的小方塊，再長的片段也只要移動一格。拖到邊緣會自動往那邊捲。 */
+function Sorter({ clips, id, x, target }: { clips: Clip[]; id: string; x: number; target: { current: number } }) {
+  const e = useEditor();
+  const box = useRef<HTMLDivElement>(null);
+  const from = clips.findIndex((c) => c.id === id);
+  const [origin, setOrigin] = useState<number>();
+  const at = useRef(x);
+  at.current = x;
+  useLayoutEffect(() => {
+    const { left, width } = box.current!.getBoundingClientRect();
+    setOrigin(at.current - left - TILE / 2 - from * TILE);
+    const timer = setInterval(() => {
+      const p = at.current - left;
+      const push = p < 44 ? 7 : p > width - 44 ? -7 : 0;
+      if (push) setOrigin((o) => Math.min(width / 2, Math.max(width / 2 - clips.length * TILE, o! + push)));
+    }, 16);
+    return () => clearInterval(timer);
+  }, [clips.length, from]);
+  const left = box.current?.getBoundingClientRect().left ?? 0;
+  const to = origin === undefined ? from : Math.min(clips.length - 1, Math.max(0, Math.round((x - left - origin - TILE / 2) / TILE)));
+  target.current = to;
+  return (
+    <div className="sorter" ref={box}>
+      {origin !== undefined && clips.map((c, i) => {
+        const place = c.id === id ? x - left - TILE / 2 : origin + TILE * (i + (i > from && i <= to ? -1 : i < from && i >= to ? 1 : 0));
+        const media = e.project.media[c.mediaId];
+        const url = media && e.thumbs.image(media, (c.freezeAt ?? c.in) / SECOND);
+        return <i key={c.id} className={c.id === id ? 'held' : ''} style={{ transform: `translateX(${place}px)`, backgroundImage: url && `url(${url})` }} />;
+      })}
     </div>
   );
 }
@@ -160,20 +207,20 @@ function Grips({ onStart, onEnd }: { onStart(x: PointerEvent<HTMLElement>): void
 /** 照片和定格可以任意拉長，影片受素材長度限制。 */
 const limitOf = (c: Clip, m: Media | undefined) => (c.freezeAt !== undefined || m?.kind === 'image' ? 600 * SECOND : m?.duration ?? c.out);
 
-function MainClip({ slot, pixels, view, slots }: { slot: Slot; pixels: number; view: { left: number; width: number }; slots: Slot[] }) {
+function MainClip({ slot, pixels, view, onSort }: { slot: Slot; pixels: number; view: { left: number; width: number }; onSort: OnSort }) {
   const e = useEditor();
   const drag = useDrag(e, pixels);
   const { clip } = slot;
   const media = e.project.media[clip.mediaId];
   const selected = e.selection?.type === 'clip' && e.selection.id === clip.id;
-  const [lifted, setLifted] = useState<number>();
   const hold = useRef<ReturnType<typeof setTimeout>>(undefined);
   const free = clip.freezeAt !== undefined || media?.kind === 'image';
 
   const trim = (side: 'start' | 'end') => (x: PointerEvent<HTMLElement>) => {
     const limit = limitOf(clip, media);
+    const points = snapPoints(e.project, e.player?.time ?? 0, clip.id, slot.index);
     drag(x, (delta) => {
-      const snapped = side === 'end' ? snap(e.project, slot.end + delta, 8 / pixels, e.player?.time ?? 0, clip.id) - slot.end : delta;
+      const snapped = side === 'end' ? snap(points, slot.end + delta, 8 / pixels) - slot.end : delta;
       const moved = Math.round(snapped * clip.speed);
       const least = Math.ceil(MIN_DURATION * clip.speed);
       // 倒放時，畫面上的開頭是素材的結尾。照片沒有開頭可剪，拉左邊也是改長度。
@@ -186,27 +233,21 @@ function MainClip({ slot, pixels, view, slots }: { slot: Slot; pixels: number; v
   /** 滑鼠直接拖、手指按住一下再拖，換順序。 */
   const down = (x: PointerEvent<HTMLElement>) => {
     const el = x.currentTarget;
-    const [from, id] = [x.clientX, x.pointerId];
+    const [from, id, scroll] = [x.clientX, x.pointerId, el.closest<HTMLElement>('.scroll')!];
     let lift = false;
-    const begin = () => { lift = true; el.setPointerCapture(id); e.player?.pause(); setLifted(0); };
+    const begin = () => { lift = true; scroll.dataset.lifting = '1'; el.setPointerCapture(id); e.player?.pause(); onSort({ id: clip.id, x: from }); };
     if (x.pointerType !== 'mouse') hold.current = setTimeout(begin, 280);
     const move = (m: globalThis.PointerEvent) => {
       if (!lift) {
         if (Math.abs(m.clientX - from) < 6) return;
         if (m.pointerType === 'mouse') begin(); else { end(); return; }
       }
-      setLifted(m.clientX - from);
+      onSort({ id: clip.id, x: m.clientX });
     };
-    const up = (m: globalThis.PointerEvent) => {
-      end();
-      if (!lift) return;
-      const center = slot.start + (slot.end - slot.start) / 2 + (m.clientX - from) / pixels;
-      const to = slots.filter((s) => s.clip.id !== clip.id && (s.start + s.end) / 2 < center).length;
-      if (m.type === 'pointerup') e.edit((p) => moveClip(p, clip.id, to));
-    };
+    const up = (m: globalThis.PointerEvent) => { end(); if (lift) onSort(undefined, m.type === 'pointerup'); };
     const end = () => {
       clearTimeout(hold.current);
-      setLifted(undefined);
+      delete scroll.dataset.lifting;
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
@@ -218,8 +259,8 @@ function MainClip({ slot, pixels, view, slots }: { slot: Slot; pixels: number; v
   const width = (slot.end - slot.start - slot.transition) * pixels;
   return (
     <div
-      className={`clip${selected ? ' on' : ''}${lifted !== undefined ? ' lifted' : ''}`}
-      style={{ left: slot.start * pixels, width: Math.max(2, width - 2), transform: lifted ? `translateX(${lifted}px)` : undefined }}
+      className={`clip${selected ? ' on' : ''}`}
+      style={{ left: slot.start * pixels, width: Math.max(2, width - 2) }}
       onPointerDown={down} onClick={() => { if (!selected) e.select({ type: 'clip', id: clip.id }); }}
     >
       <Strip clip={clip} media={media} left={slot.start * pixels} width={width} pixels={pixels} view={view} />
@@ -264,7 +305,7 @@ function LaneItem({ item, pixels }: { item: Item; pixels: number }) {
   const drag = useDrag(e, pixels);
   const selected = e.selection?.type === 'item' && e.selection.id === item.id;
   const media = 'clip' in item ? e.project.media[item.clip.mediaId] : undefined;
-  const near = (t: number) => snap(e.project, t, 8 / pixels, e.player?.time ?? 0, item.id);
+  const near = (t: number) => snap(snapPoints(e.project, e.player?.time ?? 0, item.id), t, 8 / pixels);
 
   const move = (x: PointerEvent<HTMLElement>) => {
     if (!selected) return;
@@ -280,7 +321,7 @@ function LaneItem({ item, pixels }: { item: Item; pixels: number }) {
     drag(x, (delta) => {
       let start = side === 'start' ? Math.max(0, Math.round(Math.min(end - MIN_DURATION, near(item.start + delta)))) : item.start;
       let stop = side === 'end' ? Math.round(Math.max(item.start + MIN_DURATION, near(end + delta))) : end;
-      if (!('clip' in item)) { e.editItem((i) => ({ ...i, start, duration: stop - start }), 'trim'); return; }
+      if (!('clip' in item)) { e.editItem((i) => shiftItemKeys({ ...i, start, duration: stop - start }, start - item.start), 'trim'); return; }
       const c = item.clip;
       const limit = limitOf(c, media);
       const [head, tail] = [Math.round((start - item.start) * c.speed), Math.round((stop - end) * c.speed)];
@@ -290,7 +331,7 @@ function LaneItem({ item, pixels }: { item: Item; pixels: number }) {
       else { clip.in = Math.max(0, c.in + head); clip.out = Math.min(limit, c.out + tail); }
       const duration = Math.round((clip.out - clip.in) / c.speed);
       if (side === 'start') start = end - duration; else stop = start + duration;
-      e.editItem((i) => ({ ...i, start, duration, clip }) as Item, 'trim');
+      e.editItem((i) => shiftItemKeys({ ...i, start, duration, clip } as Item, start - item.start), 'trim');
     });
   };
   const panel = { text: 'text', caption: 'captions', effect: 'effects', sticker: 'stickers' } as const;
@@ -307,7 +348,7 @@ function LaneItem({ item, pixels }: { item: Item; pixels: number }) {
     </div>
   );
 }
-const Diamonds = ({ keyframes, pixels }: { keyframes: Keyframe[]; pixels: number }) => <>{keyframes.map((k) => <i key={k.time} className="diamond" style={{ left: k.time * pixels }} />)}</>;
+const Diamonds = ({ keyframes, pixels }: { keyframes: Keyframe[]; pixels: number }) => <>{keyframes.filter((k) => k.time >= 0).map((k) => <i key={k.time} className="diamond" style={{ left: k.time * pixels }} />)}</>;
 function labelOf(item: Item, media: Media | undefined, e?: Editor): ReactNode {
   switch (item.type) {
     case 'text': case 'caption': return item.text.replaceAll('\n', ' ') || '（空白）';

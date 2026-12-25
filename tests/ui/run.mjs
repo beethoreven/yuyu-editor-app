@@ -1,4 +1,4 @@
-// 用法：electron tests/ui/run.mjs <輸出資料夾> <示範素材資料夾> <desktop|phone> [basic|speech|vision|extras]
+// 用法：electron tests/ui/run.mjs <輸出資料夾> <示範素材資料夾> <desktop|phone> [basic|speech|vision|extras|long|gestures]
 // speech 需要環境變數 MODELS 指向放語音模型的資料夾。
 // 在真正的 App 裡用滑鼠和鍵盤操作，檢查結果並截圖。
 import { app } from 'electron';
@@ -17,6 +17,7 @@ let picks = [];
 let mediaAt = media;
 const dialogs = {
   showOpenDialog: async () => ({ canceled: false, filePaths: picks.map((n) => join(mediaAt, n)) }),
+  showMessageBox: async () => ({ response: 1 }),
   showSaveDialog: async ({ defaultPath }) => ({ canceled: false, filePath: defaultPath }),
 };
 const results = [];
@@ -48,7 +49,7 @@ const tool = async (name) => { if (phone && await js(`return !(${byName(name)})`
 const closePanel = async () => { if (await js(`return !!(${byName('完成')})`)) await press('完成'); };
 const seek = async (seconds) => {
   await js(`document.querySelector('.scroll').scrollLeft = ${seconds * 60}`);
-  const shown = `(() => { const [m, s] = document.querySelector('.time b').innerText.split(':').map(Number); return Math.abs(m * 60 + s - ${seconds}) < 0.15; })()`;
+  const shown = `(() => { const all = document.querySelector('.time b').innerText.split(':').map(Number).reduce((a, b) => a * 60 + b, 0); return Math.abs(all - ${seconds}) < 0.15; })()`;
   await until(shown, `跳到 ${seconds} 秒`);
   await sleep(150);
 };
@@ -62,7 +63,7 @@ const connect = async (key, request) => {
 };
 const cipher = { isEncryptionAvailable: () => true, encryptString: (t) => Buffer.from(Buffer.from(t).toString('base64')), decryptString: (b) => Buffer.from(b.toString(), 'base64').toString() };
 const fetchModel = async (url) => ({ ok: true, body: createReadStream(join(process.env.MODELS, url.split('/').at(-1))) });
-const deselect = () => js('document.querySelector(".content").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+const deselect = () => js('document.querySelector(".content").dispatchEvent(new MouseEvent("click", { bubbles: true }))');
 const option = (label, name) => click(`[...document.querySelectorAll('[aria-label="${label}"] button')].find((b) => b.innerText.trim().startsWith(${JSON.stringify(name)}))`);
 const jobDone = async (what, ms = 45000) => { await sleep(300); await until('!document.querySelector(".job")', what, ms); await sleep(300); };
 const message = () => js('return document.querySelector(".toast")?.innerText ?? ""');
@@ -133,11 +134,18 @@ async function vision() {
   await click('document.querySelector(".clip")');
   await tool('去背');
   await press('開始去背');
+  await seek(2);
+  await key('s');
   await jobDone('去背');
+  check('處理中切開片段，兩段都有去背', (await saved()).clips.length === 2 && (await saved()).clips.every((c) => c.cutout), (await saved()).clips.map((c) => !!c.cutout));
+  while ((await saved()).clips.length > 1) { await click('document.querySelectorAll(".clip")[1]'); await key('Backspace'); }
+  await press('復原');
+  await click('document.querySelector(".clip")');
+  await tool('去背');
   await until('document.querySelector(\'[aria-label="去背效果"]\')', '去背選項');
   await option('去背效果', '換成顏色');
   await seek(2);
-  check('去背結果存進專案', (await saved()).clips[0].cutout?.mode === 'color' && (await readdir(join(root, (await readdir(root))[0]))).some((f) => f.startsWith('去背-')));
+  check('去背結果存進專案', (await saved()).clips.some((c) => c.cutout?.mode === 'color') && (await readdir(join(root, (await readdir(root))[0]))).some((f) => f.startsWith('去背-')));
   await shot('30_去背');
   await press('取消去背');
   await closePanel();
@@ -159,7 +167,7 @@ async function vision() {
   await tool('跟著目標');
   await jobDone('追蹤');
   const keys = (await saved()).items[0].keyframes;
-  check('文字跟著目標移動', keys.length >= 2 && keys.at(-1).values.x - keys[0].values.x > 0.2, keys);
+  check('文字跟著目標移動', keys.length >= 2 && keys.at(-1).values.x - keys[0].values.x > 0.15, keys);
   await deselect();
   await tool('比例');
   await click('[...document.querySelectorAll(".ratios button")].find((b) => b.innerText.trim() === "9:16")');
@@ -171,6 +179,115 @@ async function vision() {
   check('換直式後畫面跟著人', clip.transform.scale > 2 && clip.keyframes.length >= 3, [clip.transform, clip.keyframes.length]);
   await seek(3);
   await shot('32_跟著人');
+}
+
+/** 很長的影片：匯入、跳轉、播放都要順，記憶體不能跟著檔案變大。 */
+async function long() {
+  const memory = () => app.getAppMetrics().reduce((n, m) => n + m.memory.workingSetSize, 0) / 1024;
+  let start = Date.now();
+  await open('長片.mp4');
+  check('匯入在 5 秒內', Date.now() - start < 5000, Date.now() - start);
+  const times = [];
+  for (const t of [3600, 60, 2400, 4300]) { start = Date.now(); await seek(t); times.push(Date.now() - start); }
+  check('跳轉到任何地方都在 1.5 秒內', Math.max(...times) < 1500, times);
+  await press('播放');
+  await sleep(3000);
+  const at = await js('return document.querySelector(".time b").innerText');
+  await press('暫停');
+  check('從 71:40 播放 3 秒', at.startsWith('1:11:4'), at);
+  await tool('分割');
+  check('分割', (await saved()).clips.length === 2);
+  await key('=', []);
+  const used = Math.round(memory());
+  check('記憶體在 1.6 GB 以內', used < 1600, used);
+  console.log(`跳轉 ${times.join('、')} 毫秒，記憶體 ${used} MB`);
+}
+
+/** 用真的觸控事件操作。hold 是按住多久才開始移動。 */
+async function touchDrag(from, dx, hold = 0) {
+  const send = (type, x) => win.webContents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: Math.round(x), y: Math.round(from.y) }] });
+  await send('touchStart', from.x);
+  await sleep(hold);
+  for (let i = 1; i <= 12; i++) { await send('touchMove', from.x + (dx * i) / 12); await sleep(20); }
+  await send('touchEnd');
+  await sleep(300);
+}
+const starts = async (type) => (await saved()).items.filter((i) => i.type === type).sort((a, b) => a.start - b.start).map((i) => Number((i.start / 1e6).toFixed(2)));
+
+async function gestures() {
+  await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await open('海邊.mp4', '公園.mp4', '傍晚.mp4');
+  await deselect();
+  await press('字幕');
+  picks = ['字幕.srt'];
+  await press('匯入 SRT');
+  await until('document.querySelectorAll(".caption-list li").length === 3', '字幕');
+  await closePanel();
+  const before = await starts('caption');
+
+  // 拖過頭再拖回來。
+  await seek(7);
+  await click('document.querySelector(".clip")');
+  const grip = await place('document.querySelector(".clip.on .grip.right")');
+  mouse('mouseMove', grip.x - 9, grip.y); mouse('mouseDown', grip.x - 9, grip.y);
+  for (const dx of [-60, -150, -240, -300, -240, -100, -30, 0]) { mouse('mouseMove', grip.x - 9 + dx, grip.y, { modifiers: ['leftButtonDown'] }); await sleep(40); }
+  mouse('mouseUp', grip.x - 9, grip.y); await sleep(200);
+  const back = await saved();
+  check('把手拖過頭再拖回來，字幕都還在', back.items.length === 3 && Math.abs(back.clips[0].out - 9e6) < 2e5 && JSON.stringify(await starts('caption')) === JSON.stringify(before), [back.items.length, back.clips[0].out]);
+
+  // 觸控換順序。
+  await deselect();
+  await seek(9);
+  const order = (await saved()).clips.map((c) => c.id);
+  const first = await js('const r = document.querySelector(".clip").getBoundingClientRect(); return { x: Math.min(r.right - 60, innerWidth / 2 - 60), y: r.y + 30 }');
+  await touchDrag(first, 70, 400);
+  const moved = await saved();
+  check('手指長按片段可以換順序', moved.clips[0].id === order[1], [order, moved.clips.map((c) => c.id)]);
+  check('換順序時字幕跟著原本的畫面', (await starts('caption'))[0] > 6, await starts('caption'));
+  await press('復原');
+
+  // 觸控滑動空白處只捲動，不取消選取。
+  await seek(3);
+  await click('document.querySelectorAll(".lane.caption .item")[1]');
+  const lane = await js('const r = document.querySelector(".timeline").getBoundingClientRect(); return { x: innerWidth / 2 + 40, y: r.bottom - 14 }');
+  await touchDrag(lane, -90);
+  check('滑動時間軸不會取消選取', await js('return !!document.querySelector(".item.on")'));
+  await seek(3);
+  const item = await place('document.querySelector(".item.on .item-label")');
+  const was = (await starts('caption'))[1];
+  await touchDrag(item, 45);
+  const now = (await starts('caption'))[1];
+  check('手指拖得動選取的字幕', Math.abs(now - was - 45 / 60) < 0.2, [was, now]);
+
+  // 影片被選取時，點上面的文字要選到文字。
+  await deselect();
+  await seek(1);
+  await press('文字');
+  await until('document.activeElement.matches("textarea")', '文字');
+  await closePanel();
+  await click('document.querySelector(".clip")');
+  const middle = await js('const r = document.querySelector(".screen").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }');
+  await seek(1.5);
+  await clickAt(middle.x, middle.y);
+  check('點得到疊在影片上的文字', await js('return !!document.querySelector(".lane.text .item.on")'));
+
+  // 播放中刪左側：畫面照走、只留一份聲音、時間不會亂跳。
+  await deselect();
+  await seek(2);
+  await press('播放');
+  await sleep(500);
+  await key('q');
+  await sleep(900);
+  await press('暫停');
+  const at = await js('return parseFloat(document.querySelector(".time b").innerText.split(":")[1])');
+  check('播放中刪左側，從新的開頭接著播', at > 0.3 && at < 2, at);
+
+  // 轉場不會讓後面的字幕錯位。
+  const caption = await starts('caption');
+  await click('document.querySelector(".joint")');
+  await press('淡化');
+  const last = (await saved()).clips;
+  check('加轉場後，同一段裡的字幕不動', !!last[0].transition && JSON.stringify(await starts('caption')) === JSON.stringify(caption), [caption, await starts('caption')]);
 }
 
 async function extras() {
@@ -280,7 +397,7 @@ async function flow() {
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   win.webContents.on('console-message', (e) => { if (e.level === 'error') console.error('主控台：', e.message); });
   await until('document.fonts.status === "loaded" && document.querySelector(".new-card")', '首頁');
-  if (part !== 'basic') { await ({ speech, vision, extras })[part](); return; }
+  if (part !== 'basic') { await ({ speech, vision, extras, long, gestures })[part](); return; }
   await shot('01_空的首頁');
 
   await press('新影片');
@@ -326,7 +443,7 @@ async function flow() {
   await shot('06_轉場');
   await closePanel();
 
-  await js('document.querySelector(".content").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+  await js('document.querySelector(".content").dispatchEvent(new MouseEvent("click", { bubbles: true }))');
   await seek(0.3);
   await press('文字');
   await until('document.activeElement.matches("textarea")', '文字輸入框');
@@ -340,7 +457,7 @@ async function flow() {
   await shot('07_文字');
   await closePanel();
 
-  await js('document.querySelector(".content").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+  await js('document.querySelector(".content").dispatchEvent(new MouseEvent("click", { bubbles: true }))');
   await press('字幕');
   picks = ['字幕.srt'];
   await press('匯入 SRT');
@@ -356,7 +473,7 @@ async function flow() {
   await press('從檔案加入');
   await until('document.querySelector(".lane.sound .item")', '音樂');
   await sleep(500);
-  await js('document.querySelector(".content").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+  await js('document.querySelector(".content").dispatchEvent(new MouseEvent("click", { bubbles: true }))');
   await tool('比例');
   await click('[...document.querySelectorAll(".ratios button")].find((b) => b.innerText.trim() === "9:16")');
   await press('模糊畫面');

@@ -1,6 +1,8 @@
 #include "speech.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 
 #include "whisper.h"
@@ -40,6 +42,18 @@ bool unfinished(const std::string& text) {
 }
 
 }  // namespace
+
+std::vector<float> read_sound(const std::string& path) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file) throw std::runtime_error("讀不到聲音檔");
+  std::vector<float> samples;
+  samples.reserve(static_cast<size_t>(file.tellg()) / 2);
+  file.seekg(0);
+  std::vector<int16_t> block(1 << 16);
+  while (file.read(reinterpret_cast<char*>(block.data()), block.size() * 2) || file.gcount())
+    for (std::streamsize i = 0; i < file.gcount() / 2; i++) samples.push_back(block[i] / 32768.0f);
+  return samples;
+}
 
 std::string transcribe(const std::string& model, const std::vector<float>& samples, const std::string& prompt, int threads,
                        const std::function<void(int)>& progress, const std::atomic<bool>& cancelled) {
