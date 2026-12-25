@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">yuyu-editor</string>
+    <string name="title_activity_main">yuyu-editor</string>
+    <string name="package_name">com.beethoreven.yuyueditor</string>
+    <string name="custom_url_scheme">com.beethoreven.yuyueditor</string>
+</resources>
