@@ -1,0 +1,160 @@
+import { AudioBufferSink } from 'mediabunny';
+import { type Clip, type Micros, type Project, SECOND } from '../core/model';
+import { clipDuration, layout, totalDuration } from '../core/timeline';
+import type { MediaPool } from './frames';
+import { Stretcher } from './stretch';
+
+export interface SoundPiece { clip: Clip; start: Micros; duration: Micros; fadeIn: Micros; fadeOut: Micros }
+
+/** 整支影片會發出聲音的每一段。轉場重疊的地方自動交叉淡化。 */
+export function soundPieces(p: Project): SoundPiece[] {
+  const total = totalDuration(p);
+  const audible = (c: Clip) => !c.muted && c.volume > 0 && !c.reverse && c.freezeAt === undefined && p.media[c.mediaId]?.hasAudio;
+  const pieces: SoundPiece[] = [];
+  const slots = layout(p.clips);
+  if (p.originalSound) slots.forEach((s, i) => {
+    if (audible(s.clip)) pieces.push({
+      clip: s.clip, start: s.start, duration: s.end - s.start,
+      fadeIn: Math.max(s.clip.fadeIn, slots[i - 1]?.transition ?? 0), fadeOut: Math.max(s.clip.fadeOut, s.transition),
+    });
+  });
+  for (const i of p.items) {
+    if (i.type !== 'music' && i.type !== 'voice' && i.type !== 'overlay') continue;
+    const duration = Math.min(i.duration, clipDuration(i.clip), total - i.start);
+    if (audible(i.clip) && duration > 0) pieces.push({ clip: i.clip, start: i.start, duration, fadeIn: i.clip.fadeIn, fadeOut: i.clip.fadeOut });
+  }
+  return pieces;
+}
+
+export function gainAt(s: SoundPiece, local: Micros): number {
+  const up = s.fadeIn ? local / s.fadeIn : 1;
+  const down = s.fadeOut ? (s.duration - local) / s.fadeOut : 1;
+  return s.clip.volume * Math.max(0, Math.min(1, up, down));
+}
+
+/** 逐塊產生要播放的聲音；offset 是這一塊在片段裡的位置（秒）。 */
+async function* chunks(pool: MediaPool, p: Project, s: SoundPiece, from: number, to: number): AsyncGenerator<{ buffer: AudioBuffer; offset: number; rate: number }> {
+  const { audio, offset: base } = await pool.video(p.media[s.clip.mediaId]);
+  if (!audio) return;
+  const { speed } = s.clip;
+  const origin = base + s.clip.in / SECOND;
+  const [a, b] = [origin + from * speed, origin + to * speed];
+  const source = new AudioBufferSink(audio).buffers(a, b);
+  if (speed === 1 || !s.clip.keepPitch) {
+    for await (const { buffer, timestamp } of source) yield { buffer, offset: (timestamp - origin) / speed, rate: speed };
+    return;
+  }
+  let stretcher: Stretcher | undefined;
+  let at = from;
+  let rate = 48000;
+  let skip = 0;
+  const wrap = (data: Float32Array[]) => {
+    const length = data[0].length;
+    if (!length) return undefined;
+    const buffer = new AudioBuffer({ length, numberOfChannels: data.length, sampleRate: rate });
+    data.forEach((d, c) => buffer.copyToChannel(d as Float32Array<ArrayBuffer>, c));
+    const chunk = { buffer, offset: at, rate: 1 };
+    at += length / rate;
+    return chunk;
+  };
+  for await (const { buffer, timestamp } of source) {
+    if (!stretcher) {
+      stretcher = new Stretcher(buffer.numberOfChannels, speed);
+      rate = buffer.sampleRate;
+      skip = Math.max(0, Math.round((a - timestamp) * rate));
+      at = from + Math.max(0, timestamp - a) / speed;
+    }
+    const data = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c).slice(skip));
+    skip = 0;
+    const chunk = data[0].length ? wrap(stretcher.push(data)) : undefined;
+    if (chunk) yield chunk;
+  }
+  const last = stretcher && wrap(stretcher.finish());
+  if (last) yield last;
+}
+
+/**
+ * 把 [from, to) 的聲音排進 ctx；時間軸的 from 對應 ctx 的 base 秒。
+ * wait 讓即時播放可以邊播邊解碼，回傳 false 就停止。
+ */
+async function schedule(
+  ctx: BaseAudioContext, out: AudioNode, pool: MediaPool, p: Project, from: Micros, to: Micros, base: number,
+  wait?: (when: number) => Promise<boolean>,
+): Promise<void> {
+  await Promise.all(soundPieces(p).map(async (s) => {
+    const begin = Math.max(from, s.start);
+    const end = Math.min(to, s.start + s.duration);
+    if (end <= begin) return;
+    const time = (local: Micros) => base + (s.start + local - from) / SECOND;
+    if (wait && !(await wait(time(begin - s.start)))) return;
+    const gain = ctx.createGain();
+    gain.connect(out);
+    const [first, last] = [begin - s.start, end - s.start];
+    gain.gain.setValueAtTime(gainAt(s, first), Math.max(0, time(first)));
+    for (const point of [s.fadeIn, s.duration - s.fadeOut, last].sort((x, y) => x - y))
+      if (point > first && point <= last) gain.gain.linearRampToValueAtTime(gainAt(s, point), time(point));
+    for await (const { buffer, offset, rate } of chunks(pool, p, s, first / SECOND, last / SECOND)) {
+      const when = time(offset * SECOND);
+      if (wait && !(await wait(when))) return;
+      // 這一塊比範圍早開始，或解碼來不及時，跳過已經過去的部分。
+      const earliest = Math.max(time(first), wait ? ctx.currentTime : 0);
+      const late = Math.max(0, earliest - when);
+      const length = buffer.duration / rate;
+      const finish = Math.min(when + length, time(last));
+      if (late >= length || finish <= when + late) continue;
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      node.playbackRate.value = rate;
+      node.connect(gain);
+      node.start(when + late, late * rate, (finish - when - late) * rate);
+    }
+  }));
+}
+
+/** 播放用的聲音，同時是畫面的時鐘。 */
+export class LiveAudio {
+  private ctx = new AudioContext({ latencyHint: 'playback' });
+  private run: { out: GainNode; stopped: boolean } | undefined;
+  private origin = 0;
+  private from: Micros = 0;
+  constructor(private pool: MediaPool, private onError: (e: unknown) => void) {}
+
+  async start(p: Project, from: Micros): Promise<void> {
+    this.stop();
+    await this.ctx.resume();
+    const run = { out: this.ctx.createGain(), stopped: false };
+    run.out.connect(this.ctx.destination);
+    this.run = run;
+    this.from = from;
+    this.origin = this.ctx.currentTime + 0.12;
+    const wait = async (when: number) => {
+      while (!run.stopped && when > this.ctx.currentTime + 1.5) await new Promise((r) => setTimeout(r, 100));
+      return !run.stopped;
+    };
+    schedule(this.ctx, run.out, this.pool, p, from, totalDuration(p), this.origin, wait).catch(this.onError);
+  }
+  /** 現在聽到的位置；扣掉輸出延遲，用藍牙耳機時畫面才對得上。 */
+  now(): Micros {
+    const heard = this.ctx.currentTime - (this.ctx.outputLatency || 0) - this.origin;
+    return this.from + Math.max(0, Math.round(heard * SECOND));
+  }
+  stop(): void {
+    if (!this.run) return;
+    this.run.stopped = true;
+    this.run.out.disconnect();
+    this.run = undefined;
+  }
+  dispose(): void { this.stop(); void this.ctx.close(); }
+}
+
+const RATE = 48000;
+/** 輸出用：一次算一小段，長影片也不會佔滿記憶體。 */
+export async function* renderAudio(pool: MediaPool, p: Project, seconds = 10): AsyncGenerator<AudioBuffer> {
+  const total = totalDuration(p);
+  for (let from = 0; from < total; from += seconds * SECOND) {
+    const to = Math.min(total, from + seconds * SECOND);
+    const ctx = new OfflineAudioContext(2, Math.max(1, Math.round(((to - from) / SECOND) * RATE)), RATE);
+    await schedule(ctx, ctx.destination, pool, p, from, to, 0);
+    yield await ctx.startRendering();
+  }
+}

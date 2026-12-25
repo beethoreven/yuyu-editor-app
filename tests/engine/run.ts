@@ -1,0 +1,151 @@
+/** 在真正的 Electron 裡跑引擎：著色器、顏色轉換、逐格位置、聲音與輸出。 */
+import fontUrl from '../../src/assets/fonts/jf-openhuninn-2.1.ttf?url';
+import { type Project, SECOND, defaultTextStyle, defaultTransform, newClip, newProject } from '../../src/core/model';
+import { totalDuration, updateClip } from '../../src/core/timeline';
+import { renderAudio } from '../../src/engine/audio';
+import { exportVideo } from '../../src/engine/exporter';
+import { MediaPool } from '../../src/engine/frames';
+import { EFFECTS, FILTERS } from '../../src/engine/looks';
+import { Renderer, TRANSITIONS } from '../../src/engine/renderer';
+import { describeMedia } from '../../src/engine/source';
+import { Stage } from '../../src/engine/stage';
+
+const host = (window as any).probeHost;
+const report: Record<string, any> = {};
+const source = (job: any) => ({ size: job.size, read: (s: number, e: number) => host.read(job.index, s, e) });
+const jobs = new Map<string, any>(host.jobs.map((j: any) => [j.name, j]));
+const pool = new MediaPool(async (m) => source(jobs.get(m.name)));
+
+const pixel = (r: Renderer, x: number, y: number) => {
+  const out = new Uint8Array(4);
+  r.gl.bindFramebuffer(r.gl.FRAMEBUFFER, null);
+  r.gl.readPixels(Math.floor(x * r.canvas.width), Math.floor((1 - y) * (r.canvas.height - 1)), 1, 1, r.gl.RGBA, r.gl.UNSIGNED_BYTE, out);
+  return [...out.slice(0, 3)];
+};
+async function build(...names: string[]): Promise<Project> {
+  const p = newProject('引擎測試');
+  for (const name of names) {
+    const m = await describeMedia(source(jobs.get(name)), name, name);
+    p.media[m.id] = m;
+    p.clips.push(newClip(m));
+  }
+  return p;
+}
+const png = async (canvas: OffscreenCanvas, name: string) => host.save(name, await (await canvas.convertToBlob()).arrayBuffer());
+
+const steps: Record<string, (arg?: string) => Promise<unknown>> = {
+  /** 轉場很多，用 shaders:0/3 這種寫法分成幾份同時跑。 */
+  async shaders(arg = '0/1') {
+    const stage = new Stage(new OffscreenCanvas(64, 36), pool, true);
+    const p = await build('grey_sdr.mp4', 'grey_sdr.mp4');
+    const failed: string[] = [];
+    const [part, parts] = arg.split('/').map(Number);
+    const names = TRANSITIONS.map((t) => t.name).filter((_, i) => i % parts === part);
+    for (const id of names) {
+      host.alive();
+      const q = updateClip(p, p.clips[0].id, { transition: { id, duration: SECOND / 2 } });
+      try { await stage.render(q, 0.75 * SECOND); } catch (e) { failed.push(`${id} ${String(e).slice(0, 160)}`); }
+      const error = stage.renderer.gl.getError();
+      if (error) failed.push(`${id} GL ${error}`);
+    }
+    for (const id of Object.keys(EFFECTS)) {
+      const q: Project = { ...p, items: [{ id: 'e', type: 'effect', effectId: id, strength: 1, start: 0, duration: SECOND }] };
+      try { await stage.render(q, SECOND / 2); } catch (e) { failed.push(`${id} ${e}`); }
+    }
+    for (const id of Object.keys(FILTERS)) await stage.render(updateClip(p, p.clips[0].id, { filter: { id, strength: 1 } }), 0);
+    stage.dispose();
+    return { transitions: names.length, failed };
+  },
+  async colors() {
+    const stage = new Stage(new OffscreenCanvas(192, 108), pool, true);
+    const out: Record<string, unknown> = {};
+    for (const name of ['grey_sdr.mp4', 'grey_hlg.mp4', 'gamut_hlg.mp4']) {
+      await stage.render(await build(name), 0);
+      out[name] = [pixel(stage.renderer, 0.25, 0.5), pixel(stage.renderer, 0.75, 0.5)];
+    }
+    stage.dispose();
+    return out;
+  },
+  async export() {
+    let p = await build('hevc8.mp4', 'hevc10_hlg.mp4', 'rotated.mp4', 'vfr.mp4');
+    const [a, b, c, d] = p.clips.map((x) => x.id);
+    p = updateClip(p, a, { in: SECOND, out: 3 * SECOND, transition: { id: 'CrossWarp', duration: SECOND / 2 }, filter: { id: 'film', strength: 1 } });
+    p = updateClip(p, b, { out: 4 * SECOND, speed: 2 });
+    p = updateClip(p, c, { out: 2 * SECOND, reverse: true });
+    p = updateClip(p, d, { out: 2 * SECOND, transform: { ...defaultTransform(), scale: 0.8, rotation: 10 } });
+    p = {
+      ...p, canvas: { ratio: '16:9', background: { type: 'blur', amount: 1 } },
+      items: [
+        { id: 't', type: 'text', text: '小魚的週末 Hello', start: 0, duration: 3 * SECOND, style: { ...defaultTextStyle(), size: 0.12 }, transform: { ...defaultTransform(), y: 0.2 }, keyframes: [], animateIn: { id: 'zoom', duration: SECOND / 2 } },
+        { id: 's', type: 'caption', text: '這是一句很長的字幕，用來確認自動換行有沒有照字數切開，不會超出畫面', start: SECOND, duration: 6 * SECOND },
+        { id: 'o', type: 'overlay', start: 4 * SECOND, duration: 2 * SECOND, blend: 'normal', clip: { ...newClip(p.media[p.clips[0].mediaId]), out: 2 * SECOND, transform: { ...defaultTransform(), x: 0.8, y: 0.3 } } },
+      ],
+    };
+    const shot = new OffscreenCanvas(960, 540);
+    const stage = new Stage(shot, pool, true);
+    for (const t of [0.7, 1.75, 2.5, 4.5, 6.5]) { await stage.render(p, t * SECOND); await png(shot, `frame_${t}.png`); }
+    stage.dispose();
+    const pieces: { at: number; data: Uint8Array }[] = [];
+    let size = 0;
+    const start = performance.now();
+    await exportVideo(p, { quality: 1080, fps: 30 }, pool, {
+      write: async (at, data) => { pieces.push({ at, data: data.slice() }); size = Math.max(size, at + data.length); },
+      close: async () => {}, abort: async () => {},
+    }, () => {}, new AbortController().signal);
+    const seconds = (performance.now() - start) / 1000;
+    const all = new Uint8Array(size);
+    for (const x of pieces) all.set(x.data, x.at);
+    await host.save('movie.mp4', all.buffer);
+    // 用同一個引擎打開輸出檔，和預覽逐點比較。
+    const made = { size, read: async (a: number, b: number) => all.slice(a, b) };
+    const checkPool = new MediaPool(async () => made);
+    const m = await describeMedia(made, 'movie.mp4', 'movie.mp4');
+    const played: Project = { ...newProject('輸出'), media: { [m.id]: m }, clips: [newClip(m)] };
+    const [before, after] = [new Stage(new OffscreenCanvas(960, 540), pool, true), new Stage(new OffscreenCanvas(960, 540), checkPool, true)];
+    const gaps: number[] = [];
+    for (const t of [0.7, 2.5, 4.5, 6.5]) {
+      await before.render(p, t * SECOND);
+      await after.render(played, t * SECOND);
+      for (let x = 0.045; x < 1; x += 0.13) for (const y of [0.12, 0.45, 0.62]) {
+        const [a, b] = [pixel(before.renderer, x, y), pixel(after.renderer, x, y)];
+        gaps.push(Math.max(...a.map((v, i) => Math.abs(v - b[i]))));
+      }
+    }
+    before.dispose(); after.dispose(); checkPool.dispose();
+    gaps.sort((a, b) => a - b);
+    return { colorGap: { median: gaps[gaps.length >> 1], p90: gaps[Math.floor(gaps.length * 0.9)], max: gaps.at(-1) }, timeline: totalDuration(p) / SECOND, seconds: Number(seconds.toFixed(1)), MB: Number((size / 1e6).toFixed(1)) };
+  },
+  /** 440Hz 的聲音加速兩倍：保持音調要還是 440，不保持就變 880；分段計算的接縫不能有爆音。 */
+  async sound() {
+    const base = await build('h264.mp4');
+    const measure = async (keepPitch: boolean) => {
+      const p = updateClip(base, base.clips[0].id, { speed: 2, keepPitch, fadeIn: SECOND });
+      const parts: Float32Array[] = [];
+      for await (const b of renderAudio(pool, p, 1.5)) parts.push(b.getChannelData(0));
+      const data = new Float32Array(parts.reduce((n, x) => n + x.length, 0));
+      let at = 0;
+      for (const x of parts) { data.set(x, at); at += x.length; }
+      let crossings = 0;
+      let jump = 0;
+      const [from, to] = [1.2 * 48000, 3.6 * 48000];
+      for (let i = from; i < to; i++) {
+        if (data[i - 1] < 0 && data[i] >= 0) crossings++;
+        jump = Math.max(jump, Math.abs(data[i] - data[i - 1]));
+      }
+      const peak = (a: number, b: number) => data.slice(a * 48000, b * 48000).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+      return { seconds: data.length / 48000, hz: crossings / 2.4, maxStep: Number(jump.toFixed(3)), fade: [peak(0, 0.1), peak(0.45, 0.55), peak(2, 2.1)].map((v) => Number(v.toFixed(3))) };
+    };
+    return { kept: await measure(true), raised: await measure(false) };
+  },
+};
+
+const font = new FontFace('jf-openhuninn', `url(${fontUrl})`);
+document.fonts.add(await font.load());
+for (const name of host.jobs.at(-1).tests) {
+  const start = performance.now();
+  const [step, arg] = name.split(':');
+  try { report[name] = await steps[step](arg); } catch (e) { report[name] = { error: String((e as Error)?.stack ?? e) }; }
+  report[`${name}_ms`] = Math.round(performance.now() - start);
+  host.alive();
+}
+host.done(report);

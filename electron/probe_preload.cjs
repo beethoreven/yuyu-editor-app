@@ -4,5 +4,6 @@ contextBridge.exposeInMainWorld('probeHost', {
   jobs,
   read: (index, start, end) => ipcRenderer.invoke('probe:read', index, start, end),
   save: (name, data) => ipcRenderer.invoke('probe:save', name, data),
+  alive: () => ipcRenderer.send('probe:alive'),
   done: (report) => ipcRenderer.send('probe:done', report),
 });

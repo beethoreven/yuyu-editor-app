@@ -5,7 +5,7 @@ import { basename, join, normalize } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [outDir, ...specs] = process.argv.slice(2);
-const root = join(import.meta.dirname, '../dist/probe');
+const root = join(import.meta.dirname, '../dist', process.env.PAGE ?? 'probe');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 app.setPath('userData', join(outDir, 'profile'));
 let watchdog;
@@ -48,6 +48,7 @@ ipcMain.handle('probe:read', async (_, index, start, end) => {
   return buffer.subarray(0, filled);
 });
 ipcMain.handle('probe:save', (_, name, data) => writeFile(join(outDir, `out_${basename(name)}`), Buffer.from(data)));
+ipcMain.on('probe:alive', alive);
 ipcMain.on('probe:done', async (_, report) => {
   report.processMB = app.getAppMetrics().map((m) => [m.type, Math.round(m.memory.peakWorkingSetSize / 1024)]);
   await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 1));
