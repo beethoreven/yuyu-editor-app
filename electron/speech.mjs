@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
@@ -74,12 +74,13 @@ export function createSpeech({ models, temp, binary, report, fetchModel = fetch 
       const { path, handle } = recordings.get(id);
       recordings.delete(id);
       await handle.close();
+      const program = await binary();
       if (running) { await rm(path, { force: true }); throw new Error('正在辨識另一段聲音'); }
       try {
         // 留兩個核心給介面和系統。
         const threads = String(Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2))));
         return await new Promise((resolve, reject) => {
-          const child = spawn(binary, [file(model), path, threads, prompt], { stdio: ['ignore', 'pipe', 'pipe'] });
+          const child = spawn(program, [file(model), path, threads, prompt], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
           running = child;
           const out = [];
           child.stdout.on('data', (d) => out.push(d));
@@ -96,6 +97,14 @@ export function createSpeech({ models, temp, binary, report, fetchModel = fetch 
     'speech:cancel': () => { running?.kill(); },
   };
 }
+
+/** Windows 有些電腦的 CPU 沒有 AVX2，執行快的那一版會直接當掉，所以先問過再選。 */
+export const pickFaster = (basic, fast) => {
+  let answer;
+  return () => (answer ??= new Promise((resolve) => {
+    execFile(basic, [], { windowsHide: true }, (error) => resolve(error ? basic : fast));
+  }));
+};
 
 /** Claude 的金鑰與連線。金鑰用系統的安全儲存加密，只在主程序解開，不會傳回介面。 */
 export function createClaude({ path, cipher, connect }) {

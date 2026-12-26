@@ -39,3 +39,17 @@ it('輸出中途離開時清掉暫存檔，完成才出現正式的檔案', asyn
   expect(await readdir(dir)).toEqual(['out.mp4']);
   expect(unfinished.any()).toBe(false);
 });
+it('專案名稱避開 Windows 不能用的寫法', async () => {
+  const { actions } = make();
+  expect(await actions['projects:create']('一：二?')).toBe('一：二');
+  expect(await actions['projects:create']('等等...')).toBe('等等');
+  expect(await actions['projects:create']('con')).toBe('con_');
+  expect(await actions['projects:create']('...')).toBe('新影片');
+});
+it('在 Windows 上，素材名稱有不能用的字也讀得回來', async () => {
+  const { actions } = createFiles({ root: join(dir, 'p'), exports: dir, dialog: {}, shell: {}, windows: true });
+  const id = await actions['projects:create']('一');
+  await actions['project:write'](id, '10:30?.txt', 'abc');
+  expect(await readdir(join(dir, 'p', id))).toEqual(['10_30_.txt']);
+  expect(await actions['project:read'](id, '10:30?.txt')).toBe('abc');
+});

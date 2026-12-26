@@ -35,6 +35,7 @@
 | Node.js | 見 `.nvmrc` |
 | CMake | 3.22 以上 |
 | Xcode（Mac 版） | 能建置 macOS 13.3 以上的程式 |
+| Visual Studio Build Tools（Windows 版） | 2022 以上，勾選「使用 C++ 的桌面開發」；另外要有 Git for Windows |
 | Android Studio（Android 版） | 內建的 JDK，加上 `android/variables.gradle` 指定的 SDK 與 NDK 28.2 |
 
 ### 開始
@@ -44,9 +45,15 @@ npm install
 ```bash
 node node_modules/electron/install.js
 ```
+語音辨識程式，Mac：
 ```bash
 native/build_mac.sh
 ```
+Windows：
+```bash
+node native/build_win.mjs
+```
+啟動：
 ```bash
 npm start
 ```
@@ -62,6 +69,7 @@ npm run typecheck
 ```bash
 npx electron tests/ui/run.mjs <輸出資料夾> <素材資料夾> desktop basic
 ```
+電腦比較慢、測試一直逾時的話，把環境變數 `SLOW` 設成 `4` 之類的倍數，等待時間會跟著拉長。
 
 ### 建置安裝檔
 版本號只寫在 `package.json`，檔案都放在 `release/`。
@@ -70,11 +78,19 @@ Mac（Intel 和 Apple 晶片）：
 ```bash
 npm run mac
 ```
+Windows（64 位元，Windows 10 1903 以上）：
+```bash
+npm run win
+```
 Android（arm64，Android 10 以上，測試簽章）：
 ```bash
 npm run apk
 ```
 Mac 版沒有 Apple 開發者簽章，第一次開啟要在「系統設定 → 隱私權與安全性」按「強制打開」。
+
+Windows 版也沒有簽章，執行安裝檔時如果跳出「Windows 已保護您的電腦」，按「其他資訊」再按「仍要執行」。
+
+Windows 版附兩份語音辨識程式，會依 CPU 自動選擇。沒有 AVX2 的 CPU（例如較舊的 Pentium、Celeron）也能聽寫，但速度會慢很多，建議用最小的模型。
 
 ---
 
@@ -95,7 +111,7 @@ A video editor that runs entirely on your own device, packaged for Mac, Windows 
 Media never leaves the device. The only network use is downloading speech models and, if a key is set, sending caption text for correction.
 
 ### Setup Guide
-Requires the Node.js version in `.nvmrc`, CMake 3.22+, Xcode for the Mac build, and Android Studio with NDK 28.2 for the Android build.
+Requires the Node.js version in `.nvmrc`, CMake 3.22+, Xcode for the Mac build, Visual Studio Build Tools 2022+ (C++ desktop workload) and Git for Windows for the Windows build, and Android Studio with NDK 28.2 for the Android build.
 
 ```bash
 npm install
@@ -103,10 +119,18 @@ npm install
 ```bash
 node node_modules/electron/install.js
 ```
+Speech program, on Mac:
 ```bash
 native/build_mac.sh
 ```
+On Windows:
+```bash
+node native/build_win.mjs
+```
+Then:
 ```bash
 npm start
 ```
-Tests: `npm test`. Mac installers: `npm run mac`. Android APK: `npm run apk`. Output goes to `release/`.
+Tests: `npm test`. Mac installers: `npm run mac`. Windows installer (64-bit, Windows 10 1903+): `npm run win`. Android APK: `npm run apk`. Output goes to `release/`.
+
+The Windows installer is unsigned: if SmartScreen appears, choose More info, then Run anyway. Speech recognition picks an AVX2 or a basic build to match the CPU; without AVX2 it works but is much slower.

@@ -3,8 +3,9 @@ import { rm } from 'node:fs/promises';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createFiles } from './files.mjs';
-import { askClaude, createClaude, createSpeech } from './speech.mjs';
+import { askClaude, createClaude, createSpeech, pickFaster } from './speech.mjs';
 
+const windows = process.platform === 'win32';
 const page = join(import.meta.dirname, '../dist/app');
 app.setName('yuyu-editor');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
@@ -23,13 +24,14 @@ export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'),
   const temp = join(app.getPath('temp'), 'yuyu-editor');
   // 上次沒有正常結束時留下的聲音暫存檔。
   if (app.hasSingleInstanceLock()) await rm(temp, { recursive: true, force: true });
+  const program = (name) => (app.isPackaged ? join(process.resourcesPath, name) : join(import.meta.dirname, `../build/native/${name}-${process.arch}`)) + (windows ? '.exe' : '');
   let holds = 0;
   let blocker;
   const actions = {
     ...files.actions,
     ...createSpeech({
       models: join(data, 'models'), temp, fetchModel,
-      binary: app.isPackaged ? join(process.resourcesPath, 'yuyu_speech') : join(import.meta.dirname, `../build/native/yuyu_speech-${process.arch}`),
+      binary: windows ? pickFaster(program('yuyu_speech'), program('yuyu_speech_avx2')) : () => program('yuyu_speech'),
       report: (name, ratio) => { if (win && !win.isDestroyed()) win.webContents.send('yuyu-editor:progress', name, ratio); },
     }),
     ...createClaude({ path: join(data, 'claude.key'), cipher, connect }),
@@ -45,14 +47,16 @@ export async function start({ root = join(app.getPath('videos'), 'yuyu-editor'),
     if (!event.senderFrame?.url.startsWith('app://main/') || !Object.hasOwn(actions, name)) return { error: '不允許的動作' };
     try { return { value: await actions[name](...args) }; } catch (e) { return { error: e.code === 'ENOENT' ? '找不到檔案' : e.message }; }
   });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
+  // Windows 的選單會佔掉視窗上方，剪下貼上這些不靠選單也能用。
+  Menu.setApplicationMenu(windows ? null : Menu.buildFromTemplate([
     { label: '羽瑜影音', submenu: [{ role: 'about', label: '關於羽瑜影音' }, { type: 'separator' }, { role: 'hide', label: '隱藏' }, { role: 'quit', label: '結束羽瑜影音' }] },
     // 復原和重做由編輯畫面自己處理，選單只留文字欄位用得到的。
     { label: '編輯', submenu: [{ role: 'cut', label: '剪下' }, { role: 'copy', label: '拷貝' }, { role: 'paste', label: '貼上' }, { role: 'selectAll', label: '全選' }] },
     { label: '視窗', submenu: [{ role: 'minimize', label: '縮到最小' }, { role: 'togglefullscreen', label: '全螢幕' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' }])] },
   ]));
   win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 380, minHeight: 620, ...size, show, backgroundColor: '#17151a', titleBarStyle: 'hiddenInset',
+    width: 1280, height: 820, minWidth: 380, minHeight: 620, ...size, show, backgroundColor: '#17151a',
+    ...(windows ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#17151a', symbolColor: '#f6f1ec', height: 40 } } : { titleBarStyle: 'hiddenInset' }),
     webPreferences: { preload: join(import.meta.dirname, 'preload.cjs'), backgroundThrottling: false },
   });
   // 只開放麥克風，其他權限一律不給。

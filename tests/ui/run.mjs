@@ -1,4 +1,5 @@
 // 用法：electron tests/ui/run.mjs <輸出資料夾> <示範素材資料夾> <desktop|phone> [basic|speech|vision|extras|long|gestures|layers|sound]
+// 比較慢的電腦可以設環境變數 SLOW，等待時間會乘上這個倍數。
 // speech 需要環境變數 MODELS 指向放語音模型的資料夾。
 // 在真正的 App 裡用滑鼠和鍵盤操作，檢查結果並截圖。
 import { app } from 'electron';
@@ -8,9 +9,10 @@ import { join } from 'node:path';
 
 process.env.YUYU_EDITOR_TEST = '1';
 const [out, media, mode, part = 'basic'] = process.argv.slice(2);
+const slow = Number(process.env.SLOW ?? 1);
 const phone = mode === 'phone';
 app.setPath('userData', join(out, 'profile'));
-const limit = setTimeout(() => { console.error('逾時'); app.exit(2); }, 100_000);
+const limit = setTimeout(() => { console.error('逾時'); app.exit(2); }, 100_000 * slow);
 const { start } = await import('../../electron/main.mjs');
 
 let picks = [];
@@ -26,7 +28,7 @@ let win;
 const js = (code) => win.webContents.executeJavaScript(`(async () => { ${code} })()`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(code, what, ms = 8000) {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms * slow;
   while (Date.now() < end) { const v = await js(`const v = ${code}; return v instanceof Node ? true : v`); if (v) return v; await sleep(60); }
   throw new Error(`等不到：${what}`);
 }
@@ -142,7 +144,8 @@ async function speech() {
   await press('儲存');
   await until('document.body.innerText.includes("金鑰已經存好")', '金鑰存好');
   const stored = await readFile(join(out, 'profile', 'claude.key'), 'utf8');
-  check('金鑰不是明文存放，檔案只有自己能讀', !stored.includes('test-key') && ((await stat(join(out, 'profile', 'claude.key'))).mode & 0o77) === 0);
+  // Windows 沒有這種權限，檔案放在使用者自己的資料夾裡。
+  check('金鑰不是明文存放，檔案只有自己能讀', !stored.includes('test-key') && (process.platform === 'win32' || ((await stat(join(out, 'profile', 'claude.key'))).mode & 0o77) === 0));
   await press('完成');
   await until(`${step('AI 校對')}.ariaDisabled === 'false'`, '填好金鑰就解鎖');
   await click(step('AI 校對'));

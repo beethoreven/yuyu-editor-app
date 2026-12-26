@@ -13,8 +13,12 @@ const PICK = {
   lut: { name: '濾鏡', extensions: ['cube'] },
 };
 
+/** Windows 的檔名不能用的字；冒號還會讓內容寫到看不見的地方。 */
+const FORBIDDEN = /[/\\:*?"<>|\u0000-\u001f]/g;
+const plain = (name) => name.replace(FORBIDDEN, ' ');
+
 /** 介面能碰到的檔案都經過這裡。只有使用者選過、或寫在專案檔裡的位置才讀得到。 */
-export function createFiles({ root, exports: exportDir, dialog, shell }) {
+export function createFiles({ root, exports: exportDir, dialog, shell, windows = process.platform === 'win32' }) {
   const allowed = new Set();
   const handles = new Map();
   let nextHandle = 1;
@@ -22,7 +26,8 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
 
   const inside = (id, name = '') => {
     const base = resolve(root, id);
-    const full = resolve(base, name);
+    // 從別台搬來的專案，素材名稱可能有 Windows 不能用的字；讀和寫都經過這裡，換過的名稱會一致。
+    const full = resolve(base, windows ? name.replace(/[:*?"<>|]/g, '_') : name);
     if (!base.startsWith(root + sep) || (full !== base && !full.startsWith(base + sep))) throw new Error('位置不在專案資料夾裡');
     return full;
   };
@@ -31,7 +36,8 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
     try { for (const m of Object.values(JSON.parse(text).media)) if (!m.location.startsWith('project:')) allowed.add(m.location); } catch { /* 壞掉的專案檔由介面處理 */ }
   };
   const folderName = async (name) => {
-    const clean = name.replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/^\.+/, '').trim().slice(0, 60) || '新影片';
+    // Windows 不能用結尾是句點的名稱，也保留了 CON、NUL 這些字。
+    const clean = plain(name).replace(/^\.+/, '').trim().slice(0, 60).replace(/[. ]+$/, '').replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, '$1_') || '新影片';
     for (let i = 1; ; i++) {
       const id = i === 1 ? clean : `${clean} ${i}`;
       if (!(await optional(stat(join(root, id))))) return id;
@@ -114,7 +120,7 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
     },
     'files:reveal': (path) => { if (!allowed.has(path)) throw new Error('不能開啟這個位置'); shell.showItemInFolder(path); },
     async 'files:save-text'(name, text) {
-      const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: join(exportDir, name) });
+      const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: join(exportDir, plain(name)) });
       if (canceled) return undefined;
       await writeFile(filePath, text);
       allowed.add(filePath);
@@ -122,7 +128,7 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
     },
 
     async 'export:begin'(name, extension = 'mp4') {
-      const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: join(exportDir, name), filters: [{ name: extension === 'mp4' ? '影片' : '備份檔', extensions: [extension] }] });
+      const { canceled, filePath } = await dialog.showSaveDialog({ defaultPath: join(exportDir, plain(name)), filters: [{ name: extension === 'mp4' ? '影片' : '備份檔', extensions: [extension] }] });
       if (canceled) return undefined;
       const path = extname(filePath).toLowerCase() === `.${extension}` ? filePath : `${filePath}.${extension}`;
       if (allowed.has(path) && [...handles.values()].some((h) => h.path === path)) throw new Error('這個檔案正在使用中');
