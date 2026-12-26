@@ -7,7 +7,8 @@ import { clock } from './controls';
 import { ExportDialog } from './ExportDialog';
 import { Panel } from './panels';
 import { Preview } from './Preview';
-import { ProofreadDialog, RecognizeDialog, SilenceDialog } from './SpeechDialogs';
+import { SettingsDialog } from './SettingsDialog';
+import { RecognizeDialog, SilenceDialog } from './SpeechDialogs';
 import { type Editor, EditorContext, useEditor, usePlaying, useTime } from './store';
 import { Timeline } from './Timeline';
 import { Toolbar } from './Toolbar';
@@ -53,7 +54,7 @@ function Screen({ onClose }: { onClose(): void }) {
       )}
       {e.dialog === 'export' && <ExportDialog onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'recognize' && <RecognizeDialog onClose={() => e.openDialog(undefined)} />}
-      {e.dialog === 'proofread' && <ProofreadDialog onClose={() => e.openDialog(undefined)} />}
+      {e.dialog === 'settings' && <SettingsDialog platform={e.platform} onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'silence' && <SilenceDialog onClose={() => e.openDialog(undefined)} />}
     </div>
   );

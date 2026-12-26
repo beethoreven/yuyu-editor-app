@@ -193,7 +193,7 @@ function Handles({ width, height }: { width: number; height: number }) {
     <>
     <div
       className="box" {...body} onPointerCancel={body.onPointerUp}
-      onDoubleClick={() => { if (item?.type === 'text') e.show('text'); if (caption) e.show('captions'); }}
+      onDoubleClick={() => { if (item?.type === 'text') e.show('text'); if (caption) e.showCaptions('edit'); }}
       style={{ width: box.width * t.scale, height: box.height * t.scale, left: t.x * width, top: t.y * height, transform: `translate(-50%, -50%) rotate(${t.rotation}deg)` }}
     >
       {!caption && <span className="corner" {...corner} onPointerCancel={corner.onPointerUp} />}

@@ -1,4 +1,4 @@
-import { AudioLines, Check, Download, Merge, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
+import { AudioLines, Check, Download, Lock, Merge, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type Adjust, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
@@ -9,12 +9,13 @@ import * as act from './actions';
 import { Chips, Colors, Slider, Toggle, clock } from './controls';
 import { FilterThumbs } from './FilterThumbs';
 import { BeautyPanel, CoverPanel, CutoutPanel, DoodlePanel, EnhancePanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
-import { type PanelName, useEditor, useTime } from './store';
+import { readSettings, saveSettings } from './settings';
+import { type CaptionStep, type Editor, type PanelName, useEditor, useTime } from './store';
 import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
   more: '更多', speed: '速度', volume: '音量', filter: '濾鏡', adjust: '調色', animate: '動畫', transition: '轉場', text: '文字',
-  captions: '字幕', captionStyle: '字幕樣式', advice: '校對建議', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面', enhance: '修復畫質',
+  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面', enhance: '修復畫質',
 };
 
 export function Panel() {
@@ -26,7 +27,7 @@ export function Panel() {
   const Body = BODIES[name];
   return (
     <aside className={`panel panel-${name}`} aria-label={TITLES[name]}>
-      <header><h2>{TITLES[name]}</h2><button className="icon done" aria-label="完成" onClick={() => e.show(undefined)}><Check size={22} strokeWidth={2.6} /></button></header>
+      <header>{name === 'captions' ? <CaptionSteps /> : <h2>{TITLES[name]}</h2>}<button className="icon done" aria-label="完成" onClick={() => e.show(undefined)}><Check size={22} strokeWidth={2.6} /></button></header>
       <div className="panel-body"><Body key={e.selection?.id} /></div>
     </aside>
   );
@@ -258,11 +259,78 @@ function CaptionStyle() {
   return <><p className="note">會一次套用到全部字幕。在預覽上拖動字幕可以改位置。</p><Styling style={e.project.captionStyle} onChange={(s, tag) => e.edit((p) => ({ ...p, captionStyle: { ...p.captionStyle, ...s } }), tag)} /></>;
 }
 
+const STEPS: { id: CaptionStep; name: string }[] = [{ id: 'listen', name: '聽寫' }, { id: 'proofread', name: 'AI 校對' }, { id: 'edit', name: '編修' }];
+function stepOf(e: Editor): CaptionStep {
+  const any = act.captions(e).length > 0;
+  const step = e.captionStep ?? (!any ? 'listen' : act.pendingAdvice(e).length ? 'proofread' : 'edit');
+  return step === 'proofread' && (e.hasKey === false || !any) ? (any ? 'edit' : 'listen') : step;
+}
+/** 做字幕的三個階段，固定在面板最上面。AI 校對可以跳過，沒有金鑰時鎖住。 */
+function CaptionSteps() {
+  const e = useEditor();
+  // 在這裡打開設定填好金鑰，關掉設定就要解鎖。
+  useEffect(() => { void e.checkKey(); }, [e, e.dialog]);
+  const step = stepOf(e);
+  const go = (id: CaptionStep) => {
+    if (id === 'proofread' && !e.hasKey) e.say('填了 Claude 金鑰才能用 AI 校對', { label: '填金鑰', run: () => e.openDialog('settings') });
+    else if (id === 'proofread' && !act.captions(e).length) e.say('要先有字幕才能校對');
+    else e.showCaptions(id);
+  };
+  return (
+    <ol className="steps" aria-label="做字幕的階段">
+      {STEPS.map(({ id, name }, i) => {
+        const locked = id === 'proofread' && !e.hasKey;
+        return (
+          <li key={id}>
+            <button className={step === id ? 'on' : ''} aria-current={step === id ? 'step' : undefined} aria-disabled={locked || (id === 'proofread' && !act.captions(e).length)} onClick={() => go(id)}>
+              <i>{locked ? <Lock size={12} /> : i + 1}</i>{name}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+function CaptionPanel() {
+  const e = useEditor();
+  const count = act.captions(e).length;
+  const step = stepOf(e);
+  return step === 'listen' ? <Listen count={count} /> : step === 'proofread' ? <Proofread count={count} /> : <CaptionList />;
+}
+
+function Listen({ count }: { count: number }) {
+  const e = useEditor();
+  return (
+    <>
+      <p className="note">{count ? `已經有 ${count} 句字幕，重新產生或匯入會整份換掉。` : '聽影片裡說的話，寫成一句一句對好時間的字幕。'}</p>
+      <div className="row">
+        <button className="button small primary" onClick={() => e.openDialog('recognize')}><AudioLines size={17} />自動產生</button>
+        <button className="button small" onClick={() => void act.importSrt(e)}><Upload size={16} />匯入 SRT</button>
+      </div>
+    </>
+  );
+}
+
+function Proofread({ count }: { count: number }) {
+  const e = useEditor();
+  const [words, setWords] = useState(() => readSettings().words);
+  if (act.pendingAdvice(e).length) return <AdviceList />;
+  return (
+    <>
+      <p className="note">把 {count} 句字幕的文字送給 Claude 找出聽錯的字。只給建議，要不要改由你決定；影片和聲音不會送出去。</p>
+      <label className="line">常用的人名、地名<input className="field" value={words} placeholder="例如：小魚、阿嬤、七星潭" onChange={(x) => { setWords(x.target.value); saveSettings({ words: x.target.value }); }} /></label>
+      <div className="row">
+        <button className="button small primary" disabled={!!e.job} onClick={() => void act.proofreadCaptions(e, words)}><SpellCheck size={17} />開始校對</button>
+        <button className="button small" onClick={() => e.showCaptions('edit')}>跳過，直接編修</button>
+      </div>
+    </>
+  );
+}
+
 function CaptionList() {
   const e = useEditor();
   const time = useTime(SECOND / 10);
   const list = act.captions(e);
-  const waiting = act.pendingAdvice(e).length;
   const current = list.find((c) => time >= c.start && time < c.start + c.duration)?.id;
   const [focus, setFocus] = useState<string>();
   const row = useRef<HTMLLIElement>(null);
@@ -271,15 +339,11 @@ function CaptionList() {
   return (
     <>
       <div className="row">
-        <button className="button small primary" onClick={() => e.openDialog('recognize')}><AudioLines size={17} />自動產生</button>
-        {!!list.length && <button className="button small" onClick={() => e.openDialog('proofread')}><SpellCheck size={17} />AI 校對</button>}
         <button className="button small" onClick={() => setFocus(act.addCaption(e))}><Plus size={17} />加一句</button>
         {!!list.length && <button className="button small" onClick={() => e.show('captionStyle')}>樣式</button>}
-        <button className="button small" onClick={() => void act.importSrt(e)}><Upload size={16} />匯入 SRT</button>
-        {!!list.length && <button className="button small" onClick={() => void act.exportSrt(e)}><Download size={16} />匯出</button>}
+        {!!list.length && <button className="button small" onClick={() => void act.exportSrt(e)}><Download size={16} />匯出 SRT</button>}
       </div>
-      {!!waiting && <button className="button waiting" onClick={() => e.show('advice')}>有 {waiting} 句校對建議還沒決定</button>}
-      {!list.length && <p className="note">「自動產生」會聽影片裡的聲音寫成字幕。也可以把播放線移到要的地方，按「加一句」自己打。</p>}
+      {!list.length && <p className="note">還沒有字幕。把播放線移到要的地方，按「加一句」自己打。</p>}
       <ol className="caption-list">
         {list.map((c) => (
           <li key={c.id} ref={c.id === current ? row : undefined} className={c.id === current ? 'on' : ''}>
@@ -312,7 +376,6 @@ function AdviceList() {
   const e = useEditor();
   const list = act.pendingAdvice(e);
   const picked = list.filter((c) => e.picks[c.id]).length;
-  if (!list.length) return <p className="note">沒有要決定的建議了。</p>;
   return (
     <>
       <div className="advice-bar">
@@ -390,5 +453,5 @@ function LayerPanel() {
 
 const BODIES: Record<NonNullable<PanelName>, () => ReactNode> = {
   more: More, speed: Speed, volume: Volume, filter: Filter, adjust: Adjusting, animate: Animate, transition: Transition, text: TextPanel,
-  captions: CaptionList, captionStyle: CaptionStyle, advice: AdviceList, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel, enhance: EnhancePanel,
+  captions: CaptionPanel, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel, enhance: EnhancePanel,
 };

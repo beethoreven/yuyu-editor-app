@@ -65,7 +65,7 @@ export function toolsFor(e: Editor): Tool[] {
   switch (e.item?.type) {
     case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, track, { ...keys, primary: true }, { ...copy, primary: true }, remove];
     case 'sticker': return [{ ...LOOK[2], primary: true }, track, { ...keys, primary: true }, split, { ...copy, primary: true }, remove];
-    case 'caption': return [{ name: '字幕清單', icon: Captions, ...open('captions'), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, split, remove];
+    case 'caption': return [{ name: '字幕清單', icon: Captions, panel: 'captions', run: (x) => (x.panel === 'captions' ? x.show(undefined) : x.showCaptions('edit')), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, split, remove];
     case 'effect': return [{ name: '特效', icon: Sparkles, ...open('effects'), primary: true }, split, { ...copy, primary: true }, remove];
     case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, beauty, cut, track, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, keys, copy, remove];
     case 'music': case 'voice': return [{ ...volume, primary: true }, split, { ...speed, primary: true }, { ...copy, primary: true }, remove];

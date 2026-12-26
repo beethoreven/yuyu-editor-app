@@ -1,6 +1,8 @@
+import { proofread } from '../core/correct';
 import type { SoundAsset } from '../assets/catalog';
 import { parseCube } from '../core/cube';
 import { type Advice, type CaptionItem, type Clip, type Item, type Media, type Project, type Micros, SECOND, defaultTextStyle, defaultTransform, newClip, newId } from '../core/model';
+import { readSettings } from './settings';
 import { transformAt } from '../core/keyframes';
 import { formatSrt, parseSrt } from '../core/srt';
 import { thin } from '../core/track';
@@ -191,6 +193,20 @@ export function addAdvice(e: Editor, found: Map<string, Advice>): number {
   if (kept.size || pendingAdvice(e).length) e.edit((p) => ({ ...p, items: p.items.map((i) => (i.type === 'caption' ? { ...i, advice: kept.get(i.id) } : i)) }));
   return kept.size;
 }
+/** 把字幕文字送給 Claude 找問題，結果放進建議清單，不直接改字幕。在背景跑，可以繼續剪。 */
+export const proofreadCaptions = (e: Editor, words: string) => e.work('正在校對字幕', async (progress, signal) => {
+  const list = captions(e).filter((c) => c.text.trim());
+  const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('已取消'))));
+  const done = await Promise.race([cancelled, proofread(list.map((c) => c.text), words, readSettings().claudeModel, (r) => {
+    signal.throwIfAborted();
+    return e.platform.claude.ask(r);
+  }, progress)]);
+  if (done.error && !done.advice.size) throw done.error;
+  const count = addAdvice(e, new Map([...done.advice].map(([i, a]): [string, Advice] => [list[i].id, a])));
+  const missed = done.skipped ? `，有 ${done.skipped} 句沒校對到${done.error ? `：${done.error.message}` : ''}` : '';
+  e.say(count ? `有 ${count} 句的建議${missed}` : `沒有新的建議${missed}`, count && e.panel !== 'captions' ? { label: '看建議', run: () => e.showCaptions('proofread') } : undefined);
+  if (!count && !done.skipped && e.panel === 'captions') e.showCaptions('edit');
+});
 /** 採用選好的改法；沒選的保留原句，下次不再提。 */
 export function applyAdvice(e: Editor) {
   const picks = e.picks;
@@ -205,7 +221,7 @@ export function applyAdvice(e: Editor) {
     }),
   }));
   e.setPicks({});
-  e.show('captions');
+  e.showCaptions('edit');
   e.say(changed ? `改好了 ${changed} 句` : '都保留原句', { label: '復原', run: () => e.history.undo() });
 }
 export const importSrt = guard(async (e) => {
@@ -221,6 +237,7 @@ export const importSrt = guard(async (e) => {
   const items = cues.map((c): CaptionItem => ({ id: newId(), type: 'caption', text: c.text, start: c.start, duration: c.end - c.start }));
   e.edit((p) => ({ ...p, items: [...p.items.filter((i) => i.type !== 'caption'), ...items] }));
   e.say(`匯入了 ${cues.length} 句字幕`);
+  e.showCaptions('edit');
 });
 export const exportSrt = guard(async (e) => {
   const saved = await e.platform.saveText(`${e.project.name}.srt`, formatSrt(captions(e).filter((c) => c.text.trim()).map((c) => ({ start: c.start, end: c.start + c.duration, text: c.text }))));

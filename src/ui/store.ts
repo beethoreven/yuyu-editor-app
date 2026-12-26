@@ -11,9 +11,12 @@ import { Thumbs } from './thumbs';
 /** points 是相對畫面的 0 到 1，width 相對畫面短邊。 */
 export interface Stroke { color: string; width: number; points: { x: number; y: number }[] }
 export type Selection = { type: 'clip' | 'item' | 'transition'; id: string } | undefined;
-export type DialogName = 'export' | 'recognize' | 'proofread' | 'silence' | undefined;
+export type DialogName = 'export' | 'recognize' | 'settings' | 'silence' | undefined;
 export type PanelName =
-  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'advice' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | 'doodle' | 'cover' | 'enhance' | undefined;
+  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | 'doodle' | 'cover' | 'enhance' | undefined;
+
+/** 聽寫、AI 校對、編修。 */
+export type CaptionStep = 'listen' | 'proofread' | 'edit';
 
 /** 一個開著的專案：內容、復原紀錄、選取、播放器和自動儲存。 */
 export class Editor {
@@ -31,6 +34,12 @@ export class Editor {
   /** 塗鴉中的筆畫，和螢幕大小無關。 */
   doodle: { color: string; width: number; strokes: Stroke[] } = { color: '#ffb185', width: 0.015, strokes: [] };
   setDoodle = (change: Partial<Editor['doodle']>): void => { this.doodle = { ...this.doodle, ...change }; this.emit(); };
+  /** 有沒有填 Claude 金鑰；還沒查到時是 undefined。 */
+  hasKey: boolean | undefined;
+  checkKey = async (): Promise<void> => { this.hasKey = await this.platform.claude.hasKey(); this.emit(); };
+  /** 做字幕的階段；沒指定時依目前的進度決定，見 stepOf。 */
+  captionStep: CaptionStep | undefined;
+  showCaptions = (step?: CaptionStep): void => { this.captionStep = step; this.show('captions'); };
   /** 校對建議裡目前選了哪個改法，關掉面板再回來還在。 */
   picks: Record<string, string> = {};
   setPicks = (picks: Record<string, string>): void => { this.picks = picks; this.emit(); };
