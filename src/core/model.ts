@@ -90,8 +90,10 @@ export interface TextStyle {
 interface Visual { transform: Transform; keyframes: Keyframe[]; animateIn?: Motion; animateOut?: Motion; animateLoop?: Motion }
 
 export interface TextItem extends Placed, Visual { type: 'text'; text: string; style: TextStyle }
-/** 沒有自己的 style 就用整份字幕共用的樣式。original 是校正前的文字。 */
-export interface CaptionItem extends Placed { type: 'caption'; text: string; original?: string; style?: TextStyle }
+/** AI 對一句字幕的建議。from 是當時的文字，之後自己改過就不再適用。 */
+export interface Advice { from: string; options: string[]; reason: string }
+/** 沒有自己的 style 就用整份字幕共用的樣式。original 是採用建議前的文字；declined 是看過但沒採用的改法，不再重複建議。 */
+export interface CaptionItem extends Placed { type: 'caption'; text: string; original?: string; advice?: Advice; declined?: string[]; style?: TextStyle }
 export interface StickerItem extends Placed, Visual { type: 'sticker'; assetId: string }
 export interface EffectItem extends Placed { type: 'effect'; effectId: string; strength: number }
 export interface OverlayItem extends Placed { type: 'overlay'; clip: Clip; blend: string }

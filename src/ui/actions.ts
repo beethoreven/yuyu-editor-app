@@ -1,6 +1,6 @@
 import type { SoundAsset } from '../assets/catalog';
 import { parseCube } from '../core/cube';
-import { type CaptionItem, type Clip, type Item, type Media, type Project, type Micros, SECOND, defaultTextStyle, defaultTransform, newClip, newId } from '../core/model';
+import { type Advice, type CaptionItem, type Clip, type Item, type Media, type Project, type Micros, SECOND, defaultTextStyle, defaultTransform, newClip, newId } from '../core/model';
 import { transformAt } from '../core/keyframes';
 import { formatSrt, parseSrt } from '../core/srt';
 import { thin } from '../core/track';
@@ -44,7 +44,8 @@ export const addClips = guard(async (e, files?: Picked[]) => {
     const music = sounds.map((m): Item => ({ id: newId(), type: 'music', start: now(e), duration: m.duration, clip: newClip(m) }));
     return { ...(clips.length ? insertClips(next, index, clips) : next), items: [...(clips.length ? insertClips(next, index, clips) : next).items, ...music] };
   });
-  if (clips.length) e.select({ type: 'clip', id: clips[0].id });
+  // 不選取剛加入的片段：選了工具列會換成剪片段用的，字幕、文字、音樂就看不到了。
+  if (clips.length) e.select(undefined);
 });
 
 export const addMusic = guard(async (e) => {
@@ -175,6 +176,37 @@ export function splitCaption(e: Editor, id: string, position: number) {
     { ...c, text: c.text.slice(0, position).trim(), duration: cut },
     { ...c, id: newId(), text: c.text.slice(position).trim(), original: undefined, start: c.start + cut, duration: c.duration - cut },
   ])) }));
+}
+/** 還沒決定的校對建議。那一句之後自己改過，建議就不算數。 */
+export const pendingAdvice = (e: Editor): (CaptionItem & { advice: Advice })[] =>
+  captions(e).filter((c): c is CaptionItem & { advice: Advice } => !!c.advice && c.advice.from === c.text);
+/** 放進新的建議，濾掉以前看過沒採用的。回傳有幾句。 */
+export function addAdvice(e: Editor, found: Map<string, Advice>): number {
+  const kept = new Map(captions(e).flatMap((c): [string, Advice][] => {
+    const a = found.get(c.id);
+    const options = a?.options.filter((o) => !c.declined?.includes(o)) ?? [];
+    return a && options.length ? [[c.id, { ...a, options }]] : [];
+  }));
+  e.setPicks({});
+  if (kept.size || pendingAdvice(e).length) e.edit((p) => ({ ...p, items: p.items.map((i) => (i.type === 'caption' ? { ...i, advice: kept.get(i.id) } : i)) }));
+  return kept.size;
+}
+/** 採用選好的改法；沒選的保留原句，下次不再提。 */
+export function applyAdvice(e: Editor) {
+  const picks = e.picks;
+  const waiting = new Set(pendingAdvice(e).map((c) => c.id));
+  const changed = [...waiting].filter((id) => picks[id]).length;
+  e.edit((p) => ({
+    ...p, items: p.items.map((i) => {
+      if (i.type !== 'caption' || !waiting.has(i.id)) return i;
+      const { advice, ...rest } = i;
+      const pick = picks[i.id];
+      return pick ? { ...rest, text: pick, original: i.original ?? i.text } : { ...rest, declined: [...(i.declined ?? []), ...advice!.options] };
+    }),
+  }));
+  e.setPicks({});
+  e.show('captions');
+  e.say(changed ? `改好了 ${changed} 句` : '都保留原句', { label: '復原', run: () => e.history.undo() });
 }
 export const importSrt = guard(async (e) => {
   const [file] = await e.platform.pick('subtitle', false);

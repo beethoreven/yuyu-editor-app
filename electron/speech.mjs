@@ -17,6 +17,8 @@ export function createSpeech({ models, temp, binary, report, fetchModel = fetch 
   return {
     async 'speech:installed'(list) {
       const found = [];
+      // 下載到一半就關掉 App 會留下不完整的檔案。
+      for (const { id } of list) if (!downloads.has(id)) await rm(`${file(id)}.part`, { force: true });
       for (const { id, bytes } of list) if ((await stat(file(id)).catch(() => undefined))?.size === bytes) found.push(id);
       return found;
     },

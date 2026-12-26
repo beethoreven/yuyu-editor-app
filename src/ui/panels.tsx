@@ -1,4 +1,4 @@
-import { AudioLines, Check, Download, Merge, Plus, RotateCcw, Scissors, Trash2, Upload } from 'lucide-react';
+import { AudioLines, Check, Download, Merge, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type Adjust, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
@@ -14,7 +14,7 @@ import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
   more: '更多', speed: '速度', volume: '音量', filter: '濾鏡', adjust: '調色', animate: '動畫', transition: '轉場', text: '文字',
-  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面', enhance: '修復畫質',
+  captions: '字幕', captionStyle: '字幕樣式', advice: '校對建議', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面', enhance: '修復畫質',
 };
 
 export function Panel() {
@@ -262,6 +262,7 @@ function CaptionList() {
   const e = useEditor();
   const time = useTime(SECOND / 10);
   const list = act.captions(e);
+  const waiting = act.pendingAdvice(e).length;
   const current = list.find((c) => time >= c.start && time < c.start + c.duration)?.id;
   const [focus, setFocus] = useState<string>();
   const row = useRef<HTMLLIElement>(null);
@@ -271,11 +272,13 @@ function CaptionList() {
     <>
       <div className="row">
         <button className="button small primary" onClick={() => e.openDialog('recognize')}><AudioLines size={17} />自動產生</button>
+        {!!list.length && <button className="button small" onClick={() => e.openDialog('proofread')}><SpellCheck size={17} />AI 校對</button>}
         <button className="button small" onClick={() => setFocus(act.addCaption(e))}><Plus size={17} />加一句</button>
         {!!list.length && <button className="button small" onClick={() => e.show('captionStyle')}>樣式</button>}
         <button className="button small" onClick={() => void act.importSrt(e)}><Upload size={16} />匯入 SRT</button>
         {!!list.length && <button className="button small" onClick={() => void act.exportSrt(e)}><Download size={16} />匯出</button>}
       </div>
+      {!!waiting && <button className="button waiting" onClick={() => e.show('advice')}>有 {waiting} 句校對建議還沒決定</button>}
       {!list.length && <p className="note">「自動產生」會聽影片裡的聲音寫成字幕。也可以把播放線移到要的地方，按「加一句」自己打。</p>}
       <ol className="caption-list">
         {list.map((c) => (
@@ -291,12 +294,43 @@ function CaptionList() {
               }} />
             {focus === c.id && (
               <span className="caption-tools">
-                {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} title={`校正前：${c.original}`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c, c.original!)}><RotateCcw size={16} /></button>}
+                {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} title={`校對前：${c.original}`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c, c.original!)}><RotateCcw size={16} /></button>}
                 <button aria-label="從游標切開" title="從游標切開" onPointerDown={(x) => { x.preventDefault(); const box = x.currentTarget.closest('li')!.querySelector('textarea')!; act.splitCaption(e, c.id, box.selectionStart); }}><Scissors size={16} /></button>
                 <button aria-label="和下一句合併" title="和下一句合併" disabled={c === list.at(-1)} onClick={() => act.mergeCaption(e, c.id)}><Merge size={16} /></button>
                 <button aria-label="刪除這句" title="刪除這句" onClick={() => e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== c.id) }))}><Trash2 size={16} /></button>
               </span>
             )}
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+/** 逐句列出原句、改法和理由。預設都不選，選了才會改。 */
+function AdviceList() {
+  const e = useEditor();
+  const list = act.pendingAdvice(e);
+  const picked = list.filter((c) => e.picks[c.id]).length;
+  if (!list.length) return <p className="note">沒有要決定的建議了。</p>;
+  return (
+    <>
+      <div className="advice-bar">
+        <button className="button small primary" onClick={() => act.applyAdvice(e)}>{picked ? `套用選的 ${picked} 句` : '都保留原句'}</button>
+        <button className="button small" onClick={() => e.setPicks(picked === list.length ? {} : Object.fromEntries(list.map((c) => [c.id, e.picks[c.id] ?? c.advice.options[0]])))}>{picked === list.length ? '全部不選' : '全部採用'}</button>
+      </div>
+      <ol className="advice-list">
+        {list.map((c) => (
+          <li key={c.id}>
+            <button className="advice-time" aria-label={`從 ${clock(c.start, true)} 播放`} onClick={() => { e.player?.seek(c.start); void e.player?.play(); }}><Play size={14} />{clock(c.start, true)}</button>
+            <p className="advice-from">{c.text}</p>
+            <div role="group" aria-label={`「${c.text}」的改法`}>
+              {c.advice.options.map((o) => {
+                const on = e.picks[c.id] === o;
+                return <button key={o} className={on ? 'advice-option on' : 'advice-option'} aria-pressed={on} onClick={() => { const { [c.id]: _, ...rest } = e.picks; e.setPicks(on ? rest : { ...rest, [c.id]: o }); }}><i>{on && <Check size={13} strokeWidth={3.5} />}</i>{o}</button>;
+              })}
+            </div>
+            <p className="note">{c.advice.reason}</p>
           </li>
         ))}
       </ol>
@@ -356,5 +390,5 @@ function LayerPanel() {
 
 const BODIES: Record<NonNullable<PanelName>, () => ReactNode> = {
   more: More, speed: Speed, volume: Volume, filter: Filter, adjust: Adjusting, animate: Animate, transition: Transition, text: TextPanel,
-  captions: CaptionList, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel, enhance: EnhancePanel,
+  captions: CaptionList, captionStyle: CaptionStyle, advice: AdviceList, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel, enhance: EnhancePanel,
 };

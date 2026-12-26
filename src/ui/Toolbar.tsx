@@ -10,9 +10,10 @@ import { type Editor, type PanelName, useEditor } from './store';
 export interface Tool { name: string; icon: LucideIcon; run(e: Editor): void; panel?: PanelName; primary?: boolean; danger?: boolean }
 
 const open = (panel: PanelName) => ({ panel, run: (e: Editor) => e.show(e.panel === panel ? undefined : panel) });
+const captions: Tool = { name: '字幕', icon: Captions, ...open('captions') };
 const EVERYTHING: Tool[] = [
   { name: '文字', icon: Type, run: act.addText, primary: true },
-  { name: '字幕', icon: Captions, ...open('captions'), primary: true },
+  { ...captions, primary: true },
   { name: '音樂', icon: Music2, ...open('sounds'), primary: true },
   { name: '貼紙', icon: Smile, ...open('stickers'), primary: true },
   { name: '特效', icon: Sparkles, ...open('effects'), primary: true },
@@ -55,6 +56,7 @@ export function toolsFor(e: Editor): Tool[] {
       split,
       { name: '刪左側', icon: ArrowLeftToLine, run: act.trimLeft, primary: true },
       { name: '刪右側', icon: ArrowRightToLine, run: act.trimRight, primary: true },
+      captions,
       ...LOOK, beauty, cut, { name: '跟著人', icon: PersonStanding, run: (x: Editor) => void act.keepInFrame(x) }, ...(video ? [{ name: '修復畫質', icon: ImageUp, ...open('enhance') }, speed] : []), ...(video && media.hasAudio ? [volume] : []),
       ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
       ...SHAPE, keys, copy, remove,

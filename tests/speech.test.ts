@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toTaiwan } from '../src/core/chinese';
-import { type ClaudeReply, type CorrectionRequest, correct, correctionRequest, readCorrection } from '../src/core/correct';
+import { type ClaudeReply, type CorrectionRequest, correctionRequest, proofread, readAdvice } from '../src/core/correct';
 import { SPEECH_RATE, type Token, findQuiet, silentRanges, toCues } from '../src/core/speech';
 
 const say = (text: string, start: number, each = 200): Token[] => [...text].map((c, i) => ({ text: c, start: start + i * each, end: start + (i + 1) * each }));
@@ -48,30 +48,38 @@ it('簡體轉台灣用字，繁體不動', () => {
   expect(toTaiwan(good)).toEqual(good);
 });
 
-describe('Claude 校正', () => {
-  const reply = (lines: unknown, stop_reason = 'end_turn'): ClaudeReply => ({ stop_reason, content: [{ type: 'thinking' }, { type: 'text', text: JSON.stringify({ lines }) }] });
-  it('句數或編號不符、被截斷、拒答、空白都不採用', () => {
-    const b = { from: 0, to: 2 };
-    expect(readCorrection(reply([{ id: 0, text: '好' }, { id: 1, text: '嗎？' }]), b)).toEqual(['好', '嗎？']);
-    expect(readCorrection(reply([{ id: 0, text: '好' }]), b)).toBeUndefined();
-    expect(readCorrection(reply([{ id: 1, text: '好' }, { id: 0, text: '嗎' }]), b)).toBeUndefined();
-    expect(readCorrection(reply([{ id: 0, text: '好' }, { id: 1, text: ' ' }]), b)).toBeUndefined();
-    for (const stop of ['max_tokens', 'refusal', 'schema_enforcement_failed']) expect(readCorrection(reply([{ id: 0, text: '好' }, { id: 1, text: '嗎' }], stop), b)).toBeUndefined();
+describe('AI 校對', () => {
+  const reply = (findings: unknown, stop_reason = 'end_turn'): ClaudeReply => ({ stop_reason, content: [{ type: 'thinking' }, { type: 'text', text: JSON.stringify({ findings }) }] });
+  const b = { from: 1, to: 3 };
+  const lines = ['前一句', '追海歐', '好玩嗎', '後一句'];
+  it('整理建議：去掉等於沒改、重複、空白和對不上的句子，最多三個改法', () => {
+    const found = readAdvice(reply([
+      { id: 1, options: ['追海鷗', '追海歐', '追海鷗', ' ', '追海\n鷗', 'a', 'b', 'c'], reason: '同音字' },
+      { id: 2, options: ['好玩嗎'], reason: '沒改' }, { id: 0, options: ['x'], reason: '' }, { id: 9, options: ['x'], reason: '' },
+    ]), b, lines);
+    expect([...found!]).toEqual([[1, { from: '追海歐', options: ['追海鷗', 'a', 'b'], reason: '同音字' }]]);
+    expect(readAdvice(reply([]), b, lines)?.size).toBe(0);
   });
-  it('長影片分批，失敗的那批保留原文，並帶上前後文和常用詞', async () => {
-    const lines = Array.from({ length: 130 }, (_, i) => `第${i}句`);
+  it('被截斷、拒答、格式不對都算沒校對到', () => {
+    for (const stop of ['max_tokens', 'refusal', 'schema_enforcement_failed']) expect(readAdvice(reply([], stop), b, lines)).toBeUndefined();
+    expect(readAdvice({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{' }] }, b, lines)).toBeUndefined();
+  });
+  it('長影片分批，失敗的那批算沒校對到，並帶上前後文和常用詞', async () => {
+    const all = Array.from({ length: 130 }, (_, i) => `第${i}句`);
     const seen: CorrectionRequest[] = [];
-    const out = await correct(lines, '小魚、羽瑜', 'claude-opus-5-6', async (r) => {
+    const out = await proofread(all, '小魚、羽瑜', 'claude-opus-5-6', async (r) => {
       seen.push(r);
-      const asked = JSON.parse(r.messages[0].content).要校正的字幕 as { id: number; text: string }[];
-      return seen.length === 2 ? reply([], 'refusal') : reply(asked.map((l) => ({ ...l, text: `${l.text}！` })));
+      const asked = JSON.parse(r.messages[0].content).要校對的字幕 as { id: number; text: string }[];
+      return seen.length === 2 ? reply([], 'refusal') : reply([{ id: asked[0].id, options: ['改'], reason: '' }]);
     });
-    expect(seen).toHaveLength(3);
-    expect([out.lines[0], out.lines[60], out.lines[129], out.skipped]).toEqual(['第0句！', '第60句', '第129句！', 60]);
+    expect([[...out.advice.keys()], out.skipped]).toEqual([[0, 120], 60]);
     const second = JSON.parse(seen[1].messages[0].content);
-    expect(second.常用詞).toEqual(['小魚', '羽瑜']);
-    expect(second.前文.at(-1)).toBe('第59句！');
-    expect(second.後文[0]).toBe('第120句');
+    expect([second.常用詞, second.前文.at(-1), second.後文[0]]).toEqual([['小魚', '羽瑜'], '第59句', '第120句']);
+  });
+  it('中途斷線，前面拿到的建議還在', async () => {
+    let n = 0;
+    const out = await proofread(Array(130).fill('句'), '', 'claude-opus-5-6', async () => { if (n++) throw new Error('斷線'); return reply([{ id: 3, options: ['改'], reason: '' }]); });
+    expect([[...out.advice.keys()], out.skipped, out.error?.message]).toEqual([[3], 70, '斷線']);
   });
   it('Haiku 不帶替補參數', () => {
     expect(correctionRequest(['a'], { from: 0, to: 1 }, '', 'claude-haiku-5-5')).not.toHaveProperty('fallbacks');

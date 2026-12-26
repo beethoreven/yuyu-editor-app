@@ -74,7 +74,10 @@ public class SpeechPlugin extends Plugin {
             JSArray ids = new JSArray();
             for (Object item : call.getArray("models").toList()) {
                 JSONObject model = (JSONObject) item;
-                if (file(model.getString("id")).length() == model.getLong("bytes")) ids.put(model.getString("id"));
+                String id = model.getString("id");
+                // 下載到一半就關掉 App 會留下不完整的檔案。
+                if (!downloads.containsKey(id)) new File(file(id).getPath() + ".part").delete();
+                if (file(id).length() == model.getLong("bytes")) ids.put(id);
             }
             call.resolve(new JSObject().put("ids", ids));
         } catch (Exception e) {
