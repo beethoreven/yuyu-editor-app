@@ -1,4 +1,5 @@
 import { FORMAT, type Project, VERSION } from './model';
+import { captionBoxFromVersion2 } from './scene';
 import { tracksFromVersion1 } from './tracks';
 
 export class ProjectFileError extends Error {
@@ -7,7 +8,7 @@ export class ProjectFileError extends Error {
 
 type Raw = Record<string, any>;
 /** upgrades[n] 把第 n 版升到第 n+1 版。格式每次變動就加一個，不改舊的。 */
-const upgrades: Record<number, (raw: Raw) => Raw> = { 1: tracksFromVersion1 };
+const upgrades: Record<number, (raw: Raw) => Raw> = { 1: tracksFromVersion1, 2: captionBoxFromVersion2 };
 
 export function parseProject(text: string, steps = upgrades, target: number = VERSION): Project {
   let raw: Raw;

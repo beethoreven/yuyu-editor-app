@@ -4,7 +4,7 @@ import type { Beauty } from './face';
 export type Micros = number;
 export const SECOND = 1_000_000;
 export const FORMAT = 'yuyu-editor';
-export const VERSION = 2;
+export const VERSION = 3;
 
 export type Ratio = 'original' | '1:1' | '4:5' | '4:3' | '3:4' | '16:9' | '9:16';
 
@@ -86,11 +86,16 @@ export interface TextStyle {
   font: string; size: number; color: string;
   stroke?: { color: string; width: number };
   shadow?: { color: string; blur: number; x: number; y: number };
-  background?: { color: string; radius: number };
+  /** padding 是文字到底色邊緣的距離，沒寫是 BACKGROUND_PADDING。 */
+  background?: { color: string; radius: number; padding?: number };
   align: 'left' | 'center' | 'right';
   letterSpacing: number;
   lineHeight: number;
 }
+/** 陰影和底色的長度都以字的大小為 1。 */
+export const BACKGROUND_PADDING = 0.35;
+/** 陰影最遠會畫到離字多遠。 */
+export const shadowReach = (s: TextStyle): number => (s.shadow ? Math.max(Math.abs(s.shadow.x), Math.abs(s.shadow.y)) + s.shadow.blur : 0);
 interface Visual { transform: Transform; keyframes: Keyframe[]; animateIn?: Motion; animateOut?: Motion; animateLoop?: Motion }
 
 export interface TextItem extends OnTrack, Visual { type: 'text'; text: string; style: TextStyle }

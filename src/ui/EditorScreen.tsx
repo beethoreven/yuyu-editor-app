@@ -1,4 +1,4 @@
-import { ChevronLeft, Maximize2, Pause, Play, Redo2, Undo2, X } from 'lucide-react';
+import { ChevronLeft, Maximize2, Pause, Play, Redo2, SkipBack, SkipForward, Undo2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { SECOND } from '../core/model';
 import { totalDuration } from '../core/timeline';
@@ -70,10 +70,14 @@ function Transport({ onFull }: { onFull(): void }) {
   const empty = !totalDuration(e.project);
   return (
     <div className="transport">
-      <span className="time"><b>{clock(time, true)}</b> / {clock(totalDuration(e.project))}</span>
-      <button className="play" disabled={empty} aria-label={playing ? '暫停' : '播放'} onClick={() => (playing ? e.player?.pause() : void e.player?.play())}>
-        {playing ? <Pause size={24} fill="currentColor" strokeWidth={0} /> : <Play size={24} fill="currentColor" strokeWidth={0} />}
-      </button>
+      <span className="time"><b>{clock(time, true)}</b> <span>/ {clock(totalDuration(e.project))}</span></span>
+      <span className="transport-middle">
+        <button className="icon" aria-label="跳到開頭" disabled={empty} onClick={() => act.toStart(e)}><SkipBack size={20} /></button>
+        <button className="play" disabled={empty} aria-label={playing ? '暫停' : '播放'} onClick={() => (playing ? e.player?.pause() : void e.player?.play())}>
+          {playing ? <Pause size={24} fill="currentColor" strokeWidth={0} /> : <Play size={24} fill="currentColor" strokeWidth={0} />}
+        </button>
+        <button className="icon" aria-label="跳到結尾" disabled={empty} onClick={() => act.toEnd(e)}><SkipForward size={20} /></button>
+      </span>
       <span className="transport-right">
         <button className="icon" aria-label="復原" disabled={!e.history.canUndo} onClick={() => e.history.undo()}><Undo2 size={21} /></button>
         <button className="icon" aria-label="重做" disabled={!e.history.canRedo} onClick={() => e.history.redo()}><Redo2 size={21} /></button>
@@ -107,7 +111,7 @@ function useShortcuts(e: Editor, full: boolean, leaveFull: () => void) {
           s: () => act.split(e), q: () => act.trimLeft(e), w: () => act.trimRight(e),
           backspace: () => act.remove(e), delete: () => act.remove(e),
           arrowleft: () => jump(k.shiftKey ? -SECOND : -frame), arrowright: () => jump(k.shiftKey ? SECOND : frame),
-          home: () => e.player?.seek(0), end: () => e.player?.seek(totalDuration(e.project)),
+          home: () => act.toStart(e), end: () => act.toEnd(e),
           escape: () => (full ? leaveFull() : e.marked.size ? e.mark([]) : e.panel ? e.show(undefined) : e.select(undefined)),
         };
       const action = actions[k.key.toLowerCase()];

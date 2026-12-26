@@ -8,7 +8,7 @@ import { formatSrt, parseSrt } from '../core/srt';
 import { MAX_CAPTION_TRACKS, addCaptionTrack, captionTracks, captionsIn, editCaptionTrack, freshName, newCaptionTrack, removeCaptionTrack, replaceCaptions } from '../core/tracks';
 import { linkedSound, muteClip, soundItem } from '../core/sound';
 import { thin } from '../core/track';
-import { cutItem, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, removeClip, slotAt, splitAt, totalDuration, updateClip } from '../core/timeline';
+import { cutItem, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, matchFraming, removeClip, slotAt, splitAt, totalDuration, updateClip } from '../core/timeline';
 import { addFont } from '../engine/fonts';
 import { STICKER_SIZE } from '../engine/stickers';
 import { FILTERS } from '../engine/looks';
@@ -339,6 +339,16 @@ export function split(e: Editor) {
 }
 export const trimLeft = (e: Editor) => { const s = slotAt(layout(e.project.clips), now(e)); e.edit((p) => deleteLeft(p, now(e))); if (s) e.player?.seek(s.start); };
 export const trimRight = (e: Editor) => e.edit((p) => deleteRight(p, now(e)));
+export const toStart = (e: Editor) => e.player?.seek(0);
+export const toEnd = (e: Editor) => { e.player?.pause(); e.player?.seek(totalDuration(e.project)); };
+/** 其他片段都照選的這一段擺；這一段會動的話，用播放線那一刻的樣子。 */
+export function frameAll(e: Editor) {
+  const { slot } = e;
+  if (!slot) return;
+  const moving = e.project.clips.filter((c) => c.id !== slot.clip.id && c.keyframes.length).length;
+  e.edit((p) => matchFraming(p, slot.clip.id, Math.max(0, Math.min(slot.end, now(e)) - slot.start)));
+  e.say(`每個片段都照這一段擺好了${moving ? `，有 ${moving} 段的關鍵影格清掉了` : ''}`, { label: '復原', run: () => e.history.undo() });
+}
 export const freeze = (e: Editor) => e.edit((p) => freezeAt(p, now(e)));
 
 export function duplicate(e: Editor) {

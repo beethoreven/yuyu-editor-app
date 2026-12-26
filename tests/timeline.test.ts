@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { transformAt } from '../src/core/keyframes';
 import { SECOND, defaultTransform, newClip } from '../src/core/model';
 import {
-  clipDuration, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, moveClip, removeClip, removeRanges,
+  clipDuration, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, matchFraming, moveClip, removeClip, removeRanges,
   cutItem, snap, snapPoints, sourceTime, splitAt, totalDuration, updateClip,
 } from '../src/core/timeline';
 import { caption, media, project, spans } from './helpers';
@@ -129,4 +129,15 @@ it('吸附到最近的邊緣，太遠不吸；修剪時不吸會跟著動的片�
   expect(snap(all, s(9.5), s(0.2))).toBe(s(9.5));
   expect(snap(all, s(7.1), s(0.2))).toBe(s(7));
   expect(snapPoints(p, 0, 'a', 0)).not.toContain(s(10));
+});
+
+it('全部照這一段擺：用那一刻的樣子，其他片段的關鍵影格清掉，自己和不透明度不變', () => {
+  const p = project(['a', 4], ['b', 4], ['c', 4]);
+  p.clips[0] = { ...p.clips[0], transform: { ...defaultTransform(), flip: true, rotation: 90 }, keyframes: [{ time: 0, values: { x: 0.2 } }, { time: 4 * SECOND, values: { x: 0.8 } }] };
+  p.clips[1] = { ...p.clips[1], transform: { ...defaultTransform(), opacity: 0.5 }, keyframes: [{ time: 0, values: { scale: 3 } }] };
+  const [a, b, c] = matchFraming(p, 'a', 2 * SECOND).clips;
+  expect(a).toBe(p.clips[0]);
+  expect(b.keyframes).toEqual([]);
+  expect(b.transform).toEqual({ x: expect.closeTo(0.5), y: 0.5, scale: 1, rotation: 90, opacity: 0.5, flip: true });
+  expect(c.transform).toEqual({ ...b.transform, opacity: 1 });
 });

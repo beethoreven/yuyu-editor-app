@@ -492,12 +492,14 @@ async function extras() {
   await js('const c = new AudioContext(); const o = c.createOscillator(); const d = c.createMediaStreamDestination(); o.connect(d); o.start(); navigator.mediaDevices.getUserMedia = async () => d.stream;');
   await press('開始錄音');
   await until(`${byName('停止錄音')}`, '錄音中');
+  const recording = Date.now();
   await sleep(1800);
   await shot('42_錄旁白');
   await press('停止錄音');
+  const recorded = (Date.now() - recording) * 1000;
   await until('[...document.querySelectorAll(".lane.sound .item[data-id]")].some((i) => i.innerText.includes("旁白"))', '旁白');
   const voice = (await saved()).items.find((i) => i.type === 'voice');
-  check('旁白從原本的位置開始，長度接近', voice.start < 1e5 && voice.duration > 1.2e6 && voice.duration < 2.6e6, [voice.start, voice.duration]);
+  check('旁白從原本的位置開始，長度接近', voice.start < 1e5 && Math.abs(voice.duration - recorded) < 0.6e6, [voice.start, voice.duration, recorded]);
   await closePanel();
   await deselect();
   await seek(0.2);
@@ -515,6 +517,17 @@ async function extras() {
   await sleep(500);
   check('匯入濾鏡並套用', (await saved()).luts?.length === 1 && (await saved()).clips[0].filter.id === (await saved()).luts[0].id);
   await closePanel();
+  const framing = async () => (await saved()).clips.map((c) => JSON.stringify(c.transform));
+  const plainFrames = await framing();
+  await tool('左右翻轉');
+  await tool('轉 90 度');
+  await tool('全部這樣擺');
+  const same = await framing();
+  check('畫面調整套用到全部片段', new Set(same).size === 1 && JSON.parse(same[1]).rotation === 90 && JSON.parse(same[1]).flip, same);
+  await shot('47_全部這樣擺');
+  await press('復原');
+  check('一次復原，其他片段就回來', (await framing())[1] === plainFrames[1] && (await framing())[0] !== plainFrames[0], await framing());
+  await tool('還原位置');
   await tool('倒放');
   await tool('定格');
   check('倒放和定格', (await saved()).clips.some((c) => c.reverse) && (await saved()).clips.some((c) => c.freezeAt !== undefined));
@@ -758,6 +771,35 @@ async function sound() {
   await shot('73_沒有外框');
   await click('document.querySelector(\'[aria-label="外框顏色"] [aria-label="紅色"]\')');
   check('再選顏色，外框就回來', (await stroke())?.color === '#e5484d' && (await stroke()).width > 0, await stroke());
+
+  // 陰影和底色單獨調；調陰影時字不能跑掉。
+  const style = async () => (await saved()).tracks.find((t) => t.kind === 'caption').style;
+  const color = (label, name) => click(`document.querySelector('[aria-label="${label}"] [aria-label="${name}"]')`);
+  const slide = async (label, value) => { await js(`const i = document.querySelector('input[aria-label="${label}"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${value}); i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));`); await sleep(200); };
+  const frame = () => js('const r = document.querySelector(".box").getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round)');
+  const sliders = () => js('return [...document.querySelectorAll(".slider-label")].map((s) => s.innerText).filter((s) => /陰影|底色/.test(s)).length');
+  await closePanel();
+  await click('document.querySelector(".lane.caption .item")');
+  await tool('樣式');
+  check('沒有陰影和底色時，不顯示它們的滑桿', await sliders() === 0, await sliders());
+  const still = await frame();
+  await color('陰影顏色', '藍色');
+  await slide('陰影模糊', 0.5);
+  await slide('陰影距離', 0.3);
+  await slide('陰影濃度', 0.9);
+  const cast = (await style()).shadow;
+  check('陰影可以單獨調顏色、濃度、模糊、距離', cast.color === 'rgba(140,199,240,0.9)' && cast.blur === 0.5 && Math.abs(Math.hypot(cast.x, cast.y) - 0.3) < 1e-6, cast);
+  check('調陰影時，字的位置不動', JSON.stringify(await frame()) === JSON.stringify(still), [still, await frame()]);
+  await color('底色', '黃色');
+  await slide('底色濃度', 0.6);
+  await slide('底色圓角', 0.1);
+  await slide('底色大小', 0.8);
+  const plate = (await style()).background;
+  check('底色可以單獨調顏色、濃度、圓角、大小', plate.color === 'rgba(247,215,116,0.6)' && plate.radius === 0.1 && plate.padding === 0.8 && (await frame())[3] > still[3] + 4, [plate, still, await frame()]);
+  await shot('74_陰影和底色');
+  await click('document.querySelector(\'[aria-label="陰影顏色"] .none\')');
+  await click('document.querySelector(\'[aria-label="底色"] .none\')');
+  check('陰影和底色都可以不要', (await style()).shadow === undefined && (await style()).background === undefined && JSON.stringify(await frame()) === JSON.stringify(still), await style());
 }
 
 async function flow() {
@@ -864,6 +906,19 @@ async function flow() {
   await seek(3);
   await shot('10_編輯主畫面');
 
+  const clockNow = () => js('return document.querySelector(".time b").innerText');
+  const length = async () => { const p = await saved(); return p.clips.reduce((t, c, i) => t + (c.out - c.in) / c.speed - (i < p.clips.length - 1 ? c.transition?.duration ?? 0 : 0), 0) / 1e6; };
+  await press('播放');
+  await sleep(500);
+  await press('跳到結尾');
+  await sleep(300);
+  const [, last10] = (await clockNow()).split(':').map(Number);
+  check('跳到結尾，並停止播放', Math.abs(last10 - (await length()) % 60) < 0.15 && await js(`return !!(${byName('播放')})`), [await clockNow(), await length()]);
+  await shot('10_結尾');
+  await press('跳到開頭');
+  check('跳到開頭', await clockNow() === '0:00.0', await clockNow());
+  await key('End'); await key('Home');
+  check('鍵盤的 Home、End 也一樣', await clockNow() === '0:00.0', await clockNow());
   await press('播放');
   // 藍牙耳機的聲音會晚到，畫面會等聲音才開始走，走動之後再量。
   await sleep(800);

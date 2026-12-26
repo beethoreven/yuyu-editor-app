@@ -30,7 +30,7 @@ export function boxes(p: Project, time: number, width: number, height: number): 
       const k = (STICKER_SIZE * Math.min(width, height)) / Math.max(w, h);
       out.push({ id: s.key, type: 'item', transform: s.transform, width: w * k, height: h * k });
     } else if (x.type === 'text') {
-      const c = drawText(x.text, width, height)?.canvas;
+      const c = drawText(x.text, width, height);
       if (c) out.push({ id: x.text.key, type: 'item', transform: placedText(x.text, c, { width, height }), width: c.width, height: c.height });
     }
   }

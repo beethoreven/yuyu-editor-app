@@ -243,7 +243,7 @@ export class Renderer {
         this.quad(item.sticker.key, frame.image, frame.stamp, frame.image.width * k, frame.image.height * k, item.sticker.transform, main);
       } else {
         const picture = drawText(item.text, this.canvas.width, this.canvas.height);
-        if (picture) this.quad(item.text.key, picture.canvas, picture.stamp, picture.canvas.width, picture.canvas.height, placedText(item.text, picture.canvas, this.canvas), main);
+        if (picture) this.quad(item.text.key, picture.canvas, picture.stamp, picture.canvas.width, picture.canvas.height, placedText(item.text, picture, this.canvas), main);
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Item, type Project, SECOND, defaultTextStyle, defaultTransform } from '../src/core/model';
+import { type Anchor, type CaptionTrack, type Item, type Project, SECOND, defaultTextStyle, defaultTransform, shadowReach } from '../src/core/model';
 import { parseProject } from '../src/core/project_file';
 import { centerOf, placedText, pointOf, sceneAt } from '../src/core/scene';
 import { addCaptionTrack, arrange, captionTracks, captionsIn, moveTrack, newCaptionTrack, removeCaptionTrack, replaceCaptions } from '../src/core/tracks';
@@ -19,12 +19,28 @@ describe('舊專案', () => {
   };
   it('打開後疊法、字幕樣式和位置都和以前一樣', () => {
     const p = old([at('t1', 'text', 0, 9), caption('c1', 0, 5), at('s1', 'sticker', 0, 9), at('t2', 'text', 1, 9), at('e1', 'effect', 0, 9), at('s2', 'sticker', 2, 9), caption('c2', 5, 9), at('e2', 'effect', 3, 9)]);
-    expect(p.version).toBe(2);
+    expect(p.version).toBe(3);
     expect(stack(p, 4)).toEqual(['e1', 'e2', 's1', 's2', 't1', 'c1', 't2']);
     const [group] = captionTracks(p);
     expect([group.style.color, group.position, group.anchor]).toEqual(['#123456', { x: 0.4, y: 0.7 }, 'center']);
     expect(captionsIn(p, group.id).map((c) => c.id)).toEqual(['c1', 'c2']);
     expect(arrange(p)).toBe(p);
+  });
+  it.each<Anchor>(['bottom', 'topleft', 'right', 'center'])('第 2 版有陰影的字幕，基準點在 %s 時字還在原本的地方', (anchor) => {
+    const canvas = { width: 1920, height: 1080 };
+    const style = { ...defaultTextStyle(), shadow: { color: '#000000', blur: 0.2, x: 0.05, y: 0.06 } };
+    const p = project(['a', 9]);
+    const before = { ...p, version: 2, items: [caption('c', 0, 5)], tracks: [{ ...(p.tracks[0] as CaptionTrack), style, anchor, position: { x: 0.4, y: 0.7 } }] };
+    const reach = shadowReach(style) * style.size * 1080;
+    const text = { width: 600, height: 120 };
+    const center = (q: Project, grow: number) => {
+      const [x] = sceneAt(q, 0).above;
+      if (x.type !== 'text') throw new Error('沒有字幕');
+      return placedText(x.text, { width: text.width + grow * 2, height: text.height + grow * 2 }, canvas);
+    };
+    // 以前的框四邊各多一圈陰影，現在沒有。
+    const [old, now] = [center(before as unknown as Project, reach), center(parseProject(JSON.stringify(before)), 0)];
+    expect([now.x, now.y]).toEqual([expect.closeTo(old.x, 9), expect.closeTo(old.y, 9)]);
   });
   it('沒有字幕的也打得開，留一組空的', () => expect(captionTracks(old([]))).toHaveLength(1));
 });

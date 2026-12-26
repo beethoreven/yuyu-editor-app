@@ -1,7 +1,7 @@
 import { transformAt } from './keyframes';
 import {
   type Anchor, type CaptionItem, type CaptionTrack, type Clip, type Item, type Micros, type Motion, type OverlayItem, type Project, type StickerItem, type TextItem, type TextStyle, type Transform,
-  defaultTextStyle, defaultTransform,
+  defaultTextStyle, defaultTransform, shadowReach,
 } from './model';
 import { captionTrackOf, isVisual } from './tracks';
 import { clipDuration, layout, sourceTime } from './timeline';
@@ -134,4 +134,17 @@ export function canvasSize(p: Project, quality: 720 | 1080): { width: number; he
   const short = Math.min(quality, long / tall);
   const even = (n: number) => Math.round(n / 2) * 2;
   return ratio >= 1 ? { width: even(short * ratio), height: even(short) } : { width: even(short), height: even(short / ratio) };
+}
+
+type Raw = Record<string, any>;
+/** 第 2 版的字幕框把陰影也算進去，現在只算字和底色。基準點往內移同樣的距離，畫面才會和以前一樣。 */
+export function captionBoxFromVersion2(raw: Raw): Raw {
+  if (!Array.isArray(raw.tracks) || !Array.isArray(raw.clips) || !raw.media || !raw.canvas) return raw;
+  const { width, height } = canvasSize(raw as Project, 1080);
+  const inward = (t: CaptionTrack): CaptionTrack => {
+    const reach = shadowReach(t.style) * t.style.size * Math.min(width, height);
+    const [a, b] = ANCHORS[t.anchor];
+    return reach ? { ...t, position: { x: t.position.x - ((a - 0.5) * 2 * reach) / width, y: t.position.y - ((b - 0.5) * 2 * reach) / height } } : t;
+  };
+  return { ...raw, tracks: raw.tracks.map((t) => (t.kind === 'caption' ? inward(t) : t)) };
 }

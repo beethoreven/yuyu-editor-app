@@ -1,9 +1,11 @@
-import type { TextStyle } from '../core/model';
+import { BACKGROUND_PADDING, type TextStyle, shadowReach } from '../core/model';
 import type { TextLayer } from '../core/scene';
 
 /** 字型換了，同樣的內容也要當成新的圖。 */
 let version = 0;
-const cache = new Map<string, { canvas: OffscreenCanvas; stamp: string }>();
+/** width、height 是文字的框，不含陰影；圖比框大，多出來的部分四邊一樣寬。 */
+export interface TextPicture { canvas: OffscreenCanvas; stamp: string; width: number; height: number }
+const cache = new Map<string, TextPicture>();
 
 const NOT_FIRST = /^[，。、；：？！）」』】》〉…～%,.;:?!)\]}]/;
 const NOT_LAST = /[（「『【《〈([{]$/;
@@ -31,7 +33,7 @@ export function wrap(text: string, width: number, measure: (s: string) => number
 export const fontOf = (s: TextStyle, px: number): string => `${px}px "${s.font}", "jf-openhuninn", sans-serif`;
 
 /** 文字畫成剛好包住它的圖，內容和樣式沒變就重複使用。 */
-export function drawText(t: TextLayer, width: number, height: number): { canvas: OffscreenCanvas; stamp: string } | undefined {
+export function drawText(t: TextLayer, width: number, height: number): TextPicture | undefined {
   if (!t.text.trim()) return undefined;
   const s = t.style;
   const stamp = JSON.stringify([t.text, s, width, height, version]);
@@ -49,8 +51,8 @@ export function drawText(t: TextLayer, width: number, height: number): { canvas:
   setup(pen);
   const lines = wrap(t.text, width * 0.9, (x) => pen.measureText(x).width);
   const stroke = (s.stroke?.width ?? 0) * px;
-  const shadow = s.shadow ? (Math.max(Math.abs(s.shadow.x), Math.abs(s.shadow.y)) + s.shadow.blur) * px : 0;
-  const pad = Math.ceil(px * 0.35 + stroke + shadow);
+  const shadow = Math.ceil(shadowReach(s) * px);
+  const pad = Math.ceil(px * (s.background?.padding ?? BACKGROUND_PADDING) + stroke) + shadow;
   const inner = Math.max(...lines.map((l) => pen.measureText(l).width));
   const step = px * s.lineHeight;
   const canvas = new OffscreenCanvas(Math.ceil(inner + pad * 2), Math.ceil(step * lines.length + pad * 2));
@@ -74,7 +76,7 @@ export function drawText(t: TextLayer, width: number, height: number): { canvas:
   }
   c.fillStyle = s.color;
   each((l, y) => c.fillText(l, x, y));
-  const made = { canvas, stamp };
+  const made = { canvas, stamp, width: canvas.width - shadow * 2, height: canvas.height - shadow * 2 };
   cache.set(stamp, made);
   if (cache.size > 60) cache.delete(cache.keys().next().value!);
   return made;

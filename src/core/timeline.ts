@@ -151,6 +151,13 @@ export function updateClip(p: Project, id: string, change: Partial<Clip>): Proje
   return moved ? follow(p, clips) : { ...p, clips };
 }
 
+/** 其他片段都換成這一段在 offset 那一刻的位置、大小、角度和左右翻轉，它們自己的關鍵影格就用不到了。 */
+export function matchFraming(p: Project, id: string, offset: Micros): Project {
+  const { clip } = find(p, id);
+  const { opacity: _, ...framing } = transformAt(clip.transform, clip.keyframes, offset);
+  return { ...p, clips: p.clips.map((c) => (c.id === id ? c : { ...c, transform: { ...c.transform, ...framing }, keyframes: [] })) };
+}
+
 /** 把片段切成兩半；切點太靠近頭尾時回傳 undefined。 */
 export function cut(clip: Clip, offset: Micros): [Clip, Clip] | undefined {
   const length = clipDuration(clip);

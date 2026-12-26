@@ -1,6 +1,6 @@
 import {
   AudioLines, Brush, Crosshair, Diamond, ImageUp, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
-  ArrowLeftToLine, ArrowRightToLine, Captions, ClipboardPaste, Copy, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Move, Music2, Palette, PauseCircle, Ratio,
+  ArrowLeftToLine, ArrowRightToLine, Captions, ClipboardPaste, Copy, FlipHorizontal2, Gauge, ImagePlus, Layers, LayoutGrid, type LucideIcon, MoreHorizontal, Move, Music2, Palette, PauseCircle, Ratio,
   Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2, X,
 } from 'lucide-react';
 import { defaultTransform } from '../core/model';
@@ -8,7 +8,8 @@ import * as act from './actions';
 import { canPaste, copy as copyOut, paste as pasteIn } from './clipboard';
 import { type Editor, type PanelName, useEditor } from './store';
 
-export interface Tool { name: string; icon: LucideIcon; run(e: Editor): void; panel?: PanelName; primary?: boolean; danger?: boolean }
+/** tip 是滑鼠停在上面時的說明，名字已經夠清楚就不用。 */
+export interface Tool { name: string; tip?: string; icon: LucideIcon; run(e: Editor): void; panel?: PanelName; primary?: boolean; danger?: boolean }
 
 const open = (panel: PanelName) => ({ panel, run: (e: Editor) => e.show(e.panel === panel ? undefined : panel) });
 const captions: Tool = { name: '字幕', icon: Captions, ...open('captions') };
@@ -48,6 +49,7 @@ const SHAPE: Tool[] = [
   { name: '轉 90 度', icon: RotateCw, run: (e) => e.editClip({ transform: { ...e.clip!.transform, rotation: (Math.round(e.clip!.transform.rotation / 90) * 90 + 90) % 360 } }) },
   { name: '還原位置', icon: Undo, run: (e) => e.editClip({ transform: defaultTransform(), keyframes: [] }) },
 ];
+const together: Tool = { name: '全部這樣擺', tip: '其他片段都換成這一段的位置、大小、角度和左右翻轉', icon: LayoutGrid, run: act.frameAll };
 
 /** 複製過東西之後，不管有沒有選東西都能貼上。 */
 export function toolsFor(e: Editor): Tool[] {
@@ -77,7 +79,7 @@ function pick(e: Editor): Tool[] {
       captions,
       ...LOOK, beauty, cut, { name: '跟著人', icon: PersonStanding, run: (x: Editor) => void act.keepInFrame(x) }, ...(video ? [{ name: '修復畫質', icon: ImageUp, ...open('enhance') }, speed] : []), ...(video && media.hasAudio ? [volume] : []),
       ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
-      ...SHAPE, keys, { ...copy, primary: false }, remove,
+      ...SHAPE, ...(e.project.clips.length > 1 ? [together] : []), keys, { ...copy, primary: false }, remove,
     ];
   }
   switch (e.item?.type) {
@@ -97,7 +99,7 @@ export function Toolbar() {
   const empty = !e.project.clips.length;
   const extra = tools.some((t) => !t.primary);
   const button = (t: Tool) => (
-    <button key={t.name} className={`tool${t.panel && t.panel === e.panel ? ' on' : ''}${t.danger ? ' danger' : ''}${t.primary ? '' : ' extra'}`} disabled={empty && t.icon !== ImagePlus} onClick={() => t.run(e)}>
+    <button key={t.name} data-tip={t.tip} className={`tool${t.panel && t.panel === e.panel ? ' on' : ''}${t.danger ? ' danger' : ''}${t.primary ? '' : ' extra'}`} disabled={empty && t.icon !== ImagePlus} onClick={() => t.run(e)}>
       <t.icon size={23} strokeWidth={1.8} /><span>{t.name}</span>
     </button>
   );

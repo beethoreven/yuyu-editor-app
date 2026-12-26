@@ -1,6 +1,7 @@
 import { AudioLines, Check, Download, Eye, EyeOff, Lock, Merge, Move, Pencil, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
-import { type Adjust, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
+import { splitColor, joinColor } from '../core/color';
+import { type Adjust, BACKGROUND_PADDING, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
 import { clipDuration, updateClip } from '../core/timeline';
 import { MAX_CAPTION_TRACKS, captionTracks, editCaptionTrack } from '../core/tracks';
@@ -40,7 +41,7 @@ function More() {
   return (
     <div className="more-grid">
       {toolsFor(e).filter((t) => !t.primary).map((t) => (
-        <button key={t.name} className="tool" onClick={() => { if (!t.panel) e.show(undefined); t.run(e); }}><t.icon size={23} strokeWidth={1.8} /><span>{t.name}</span></button>
+        <button key={t.name} data-tip={t.tip} className="tool" onClick={() => { if (!t.panel) e.show(undefined); t.run(e); }}><t.icon size={23} strokeWidth={1.8} /><span>{t.name}</span></button>
       ))}
     </div>
   );
@@ -199,8 +200,18 @@ const LOOKS: { name: string; style: Partial<TextStyle> }[] = [
   { name: '莓果', style: { color: '#ffffff', stroke: { color: '#d9577a', width: 0.1 }, shadow: undefined, background: undefined } },
   { name: '海洋', style: { color: '#ffffff', stroke: { color: '#2f6fb0', width: 0.1 }, shadow: { color: 'rgba(20,50,90,.5)', blur: 0, x: 0.05, y: 0.05 }, background: undefined } },
 ];
+const SHADOW = { color: 'rgba(0,0,0,.6)', blur: 0.2, x: 0, y: 0.06 };
+const PLATE = { color: '#17151a', radius: 0.3 };
+/** 陰影往原本的方向拉遠或拉近。拉到 0 時留一點點，才記得原本的方向。 */
+function castTo({ x, y }: { x: number; y: number }, far: number): { x: number; y: number } {
+  const now = Math.hypot(x, y);
+  const k = Math.max(far, 1e-4) / (now || 1);
+  return now ? { x: x * k, y: y * k } : { x: 0, y: k };
+}
 function Styling({ style, onChange }: { style: TextStyle; onChange(s: Partial<TextStyle>, tag?: string): void }) {
   const e = useEditor();
+  const { shadow, background } = style;
+  const [shade, plate] = [splitColor((shadow ?? SHADOW).color), splitColor((background ?? PLATE).color)];
   return (
     <>
       <div className="looks">
@@ -218,6 +229,22 @@ function Styling({ style, onChange }: { style: TextStyle; onChange(s: Partial<Te
       <div className="line"><span>文字顏色</span><Colors label="文字顏色" value={style.color} onChange={(color) => onChange({ color }, 'color')} /></div>
       <div className="line"><span>外框顏色</span><Colors label="外框顏色" value={style.stroke?.color} none={{ name: '沒有外框', run: () => onChange({ stroke: undefined }) }} onChange={(color) => onChange({ stroke: { color, width: style.stroke?.width || 0.08 } }, 'stroke')} /></div>
       <Slider label="外框粗細" value={style.stroke?.width ?? 0} min={0} max={0.2} neutral={0.08} onChange={(width) => onChange({ stroke: width ? { color: style.stroke?.color ?? '#17151a', width } : undefined }, 'strokeWidth')} onDone={e.settle} />
+      <div className="line"><span>陰影顏色</span><Colors label="陰影顏色" value={shadow && shade.color} none={{ name: '沒有陰影', run: () => onChange({ shadow: undefined }) }} onChange={(color) => onChange({ shadow: { ...(shadow ?? SHADOW), color: joinColor(color, shade.alpha) } }, 'shadow')} /></div>
+      {shadow && (
+        <>
+          <Slider label="陰影濃度" value={shade.alpha} min={0.05} max={1} neutral={0.6} onChange={(alpha) => onChange({ shadow: { ...shadow, color: joinColor(shade.color, alpha) } }, 'shadowAlpha')} onDone={e.settle} />
+          <Slider label="陰影模糊" value={shadow.blur} min={0} max={0.6} neutral={SHADOW.blur} onChange={(blur) => onChange({ shadow: { ...shadow, blur } }, 'shadowBlur')} onDone={e.settle} />
+          <Slider label="陰影距離" value={Math.hypot(shadow.x, shadow.y)} min={0} max={0.4} neutral={SHADOW.y} onChange={(far) => onChange({ shadow: { ...shadow, ...castTo(shadow, far) } }, 'shadowFar')} onDone={e.settle} />
+        </>
+      )}
+      <div className="line"><span>底色</span><Colors label="底色" value={background && plate.color} none={{ name: '沒有底色', run: () => onChange({ background: undefined }) }} onChange={(color) => onChange({ background: { ...(background ?? PLATE), color: joinColor(color, plate.alpha) } }, 'background')} /></div>
+      {background && (
+        <>
+          <Slider label="底色濃度" value={plate.alpha} min={0.05} max={1} neutral={1} onChange={(alpha) => onChange({ background: { ...background, color: joinColor(plate.color, alpha) } }, 'backgroundAlpha')} onDone={e.settle} />
+          <Slider label="底色圓角" value={background.radius} min={0} max={0.8} neutral={PLATE.radius} onChange={(radius) => onChange({ background: { ...background, radius } }, 'backgroundRadius')} onDone={e.settle} />
+          <Slider label="底色大小" value={background.padding ?? BACKGROUND_PADDING} min={0.05} max={1} neutral={BACKGROUND_PADDING} onChange={(padding) => onChange({ background: { ...background, padding } }, 'backgroundPadding')} onDone={e.settle} />
+        </>
+      )}
       <div className="line"><span>對齊</span><Chips label="對齊" value={style.align} onChange={(align) => onChange({ align })} options={[{ value: 'left', name: '靠左' }, { value: 'center', name: '置中' }, { value: 'right', name: '靠右' }]} /></div>
       <Slider label="字距" value={style.letterSpacing} min={-0.1} max={0.5} neutral={0} onChange={(letterSpacing) => onChange({ letterSpacing }, 'spacing')} onDone={e.settle} />
       <Slider label="行距" value={style.lineHeight} min={0.9} max={2.2} step={0.05} neutral={1.3} show={(v) => v.toFixed(2)} onChange={(lineHeight) => onChange({ lineHeight }, 'line')} onDone={e.settle} />
