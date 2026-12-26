@@ -31,6 +31,11 @@
     "vite": "8.4.6",
     "vitest": "5.1.2"
   },
+  "overrides": {
+    "tar": "8.2.1",
+    "minimatch@>=7": "11.0.27",
+    "semver@7.7.4": "7.8.6"
+  },
   "productName": "yuyu-editor",
   "main": "electron/main.mjs",
   "description": "羽瑜影音：在本機執行的影片編輯工具",
