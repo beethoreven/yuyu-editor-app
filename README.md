@@ -7,10 +7,10 @@
 ## 專案報告
 
 ### 能做什麼
-- 剪輯：分割、修剪、換順序、變速、倒放、定格、轉場、畫中畫、關鍵影格
-- 文字與字幕：花字、動畫、SRT 匯入匯出、在本機聽寫成字幕、用 Claude 校對並逐句給建議（自備金鑰，可不用）
+- 剪輯：分割、修剪、換順序、變速、倒放、定格、轉場、畫中畫、關鍵影格、圖層、坐標、複製貼上（可以貼到另一支影片）
+- 文字與字幕：花字、動畫、最多三組字幕同時出現、SRT 匯入匯出、選一條音軌在本機聽寫成字幕、用 Claude 校對並逐句給建議（自備金鑰，可不用）
 - 畫面：濾鏡、調色、特效、貼紙、畫筆、美顏、去背、目標追蹤、畫質修復
-- 聲音：配樂、音效、錄旁白、剪掉安靜的段落
+- 聲音：影片的聲音自動成一條音軌、配樂、音效、錄旁白、剪掉安靜的段落
 - 輸出 720p 或 1080p 的 MP4；整個專案可以打包成 zip 搬到別台裝置
 
 ### 組成
@@ -84,7 +84,8 @@ A video editor that runs entirely on your own device, packaged for Mac, Windows 
 
 ### Project Report
 - Editing: split, trim, reorder, speed, reverse, freeze, transitions, picture-in-picture, keyframes
-- Text and captions: styles, animation, SRT, on-device speech recognition, optional correction with Claude (bring your own key)
+- Layers, exact coordinates, copy and paste between projects
+- Text and captions: styles, animation, up to three caption tracks at once, SRT, on-device speech recognition from the audio track you pick, optional correction with Claude (bring your own key)
 - Picture: filters, colour, effects, stickers, drawing, retouching, background removal, tracking, restoration
 - Sound: music, effects, voice-over, silence removal
 - Exports 720p or 1080p MP4; a whole project can be packed into a zip and moved to another device

@@ -1,8 +1,10 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import { Autosaver } from '../core/autosave';
 import { History } from '../core/history';
-import type { Clip, Item, Media, Project } from '../core/model';
+import type { Anchor, CaptionItem, CaptionTrack, Clip, Item, Media, Project } from '../core/model';
+import { linkedSound } from '../core/sound';
 import { type Slot, layout, updateClip } from '../core/timeline';
+import { addCaptionTrack, arrange, captionTrackOf, captionTracks, captionsIn, isVisual, newCaptionTrack } from '../core/tracks';
 import { MediaPool } from '../engine/frames';
 import { Player } from '../engine/player';
 import type { Platform } from '../platform/platform';
@@ -10,10 +12,11 @@ import { Thumbs } from './thumbs';
 
 /** points 是相對畫面的 0 到 1，width 相對畫面短邊。 */
 export interface Stroke { color: string; width: number; points: { x: number; y: number }[] }
-export type Selection = { type: 'clip' | 'item' | 'transition'; id: string } | undefined;
-export type DialogName = 'export' | 'recognize' | 'settings' | 'silence' | undefined;
+/** sound 是還跟著影片的聲音，id 是那個影片片段的。 */
+export type Selection = { type: 'clip' | 'item' | 'transition' | 'sound'; id: string } | undefined;
+export type DialogName = 'export' | 'recognize' | 'settings' | 'silence' | 'captionTarget' | undefined;
 export type PanelName =
-  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | 'doodle' | 'cover' | 'enhance' | undefined;
+  | 'more' | 'speed' | 'volume' | 'filter' | 'adjust' | 'animate' | 'transition' | 'text' | 'captions' | 'captionStyle' | 'effects' | 'canvas' | 'layer' | 'stickers' | 'sounds' | 'record' | 'themes' | 'keyframes' | 'cutout' | 'beauty' | 'doodle' | 'cover' | 'enhance' | 'position' | undefined;
 
 /** 聽寫、AI 校對、編修。 */
 export type CaptionStep = 'listen' | 'proofread' | 'edit';
@@ -40,6 +43,18 @@ export class Editor {
   /** 做字幕的階段；沒指定時依目前的進度決定，見 stepOf。 */
   captionStep: CaptionStep | undefined;
   showCaptions = (step?: CaptionStep): void => { this.captionStep = step; this.show('captions'); };
+  /** 目前在編修、校對、匯出的是哪一組字幕。 */
+  private groupId: string | undefined;
+  get group(): CaptionTrack {
+    const all = captionTracks(this.project);
+    return all.find((t) => t.id === this.groupId) ?? all.find((t) => captionsIn(this.project, t.id).length) ?? all[0];
+  }
+  setGroup = (id: string): void => { this.groupId = id; this.emit(); };
+  /** 等使用者決定要放到哪一組的字幕。 */
+  incoming: { name: string; captions: CaptionItem[] } | undefined;
+  /** 文字、貼紙和畫中畫的坐標從哪一點量；字幕每一組自己記。 */
+  anchor: Anchor = 'topleft';
+  setAnchor = (anchor: Anchor): void => { this.anchor = anchor; this.emit(); };
   /** 校對建議裡目前選了哪個改法，關掉面板再回來還在。 */
   picks: Record<string, string> = {};
   setPicks = (picks: Record<string, string>): void => { this.picks = picks; this.emit(); };
@@ -48,7 +63,7 @@ export class Editor {
   private messageTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly id: string, project: Project, readonly platform: Platform) {
-    this.history = new History(project);
+    this.history = new History(arrange(captionTracks(project).length ? project : addCaptionTrack(project, newCaptionTrack('字幕 1'))));
     this.pool = new MediaPool((m: Media) => platform.open(id, m.location));
     this.thumbs = new Thumbs(this.pool, () => this.emit());
     this.saver = new Autosaver(platform.folder(id), (e) => this.say(`沒有存成功：${(e as Error).message}`));
@@ -57,6 +72,7 @@ export class Editor {
       this.player?.setProject(p);
       this.saver.schedule(p);
       if (this.selection && !this.find(this.selection)) this.select(undefined);
+      if (this.marked.size) this.marked = new Set(p.items.filter((i) => this.marked.has(i.id)).map((i) => i.id));
       this.emit();
     });
   }
@@ -82,16 +98,34 @@ export class Editor {
       const base = same ? this.drag!.base : this.project;
       const changed = change(base);
       if (changed === base && !same) return;
-      const next = { ...changed, modifiedAt: new Date().toISOString() };
+      let next = { ...changed, modifiedAt: new Date().toISOString() };
+      // 拖曳途中先不換軌道，放開才安排（見 settle），不然拖到一半東西會跳走。
+      if (!tag || next.items.some((i) => isVisual(i) && !i.track)) next = arrange(next, base);
       this.drag = tag ? { tag, base, last: next } : undefined;
       this.history.push(next, tag);
     } catch (e) { this.fail(e); }
   };
-  settle = (): void => { this.drag = undefined; this.history.settle(); };
+  settle = (): void => {
+    const d = this.drag;
+    if (d && d.last === this.project) this.history.push(arrange(d.last, d.base), d.tag);
+    this.drag = undefined;
+    this.history.settle();
+  };
 
   select = (selection: Selection, panel?: PanelName): void => {
     this.selection = selection;
+    if (this.item?.type === 'caption') this.groupId = captionTrackOf(this.project, this.item)?.id;
     this.panel = panel;
+    this.marked = new Set();
+    this.emit();
+  };
+  /** 一次選了好幾個字幕、文字、貼紙或聲音；只選一個時走 selection。 */
+  marked: ReadonlySet<string> = new Set();
+  mark = (ids: Iterable<string>): void => {
+    this.marked = new Set(ids);
+    if (this.marked.size) this.selection = undefined;
+    const groups = new Set(this.project.items.filter((i) => this.marked.has(i.id) && i.type === 'caption').map((i) => captionTrackOf(this.project, i as CaptionItem)?.id));
+    if (groups.size === 1) [this.groupId] = groups;
     this.emit();
   };
   show = (panel: PanelName): void => { this.panel = panel; this.settle(); this.emit(); };
@@ -99,6 +133,7 @@ export class Editor {
   openDialog = (dialog: DialogName): void => { this.player?.pause(); this.dialog = dialog; this.emit(); };
 
   private find(s: NonNullable<Selection>): unknown {
+    if (s.type === 'sound') return linkedSound(this.project, s.id);
     return s.type === 'item' ? this.project.items.find((i) => i.id === s.id) : this.project.clips.find((c) => c.id === s.id);
   }
   get item(): Item | undefined { return this.selection?.type === 'item' ? this.project.items.find((i) => i.id === this.selection!.id) : undefined; }
@@ -106,12 +141,14 @@ export class Editor {
   /** 選到的影片或聲音片段，不管它在哪一軌。 */
   get clip(): Clip | undefined {
     if (this.selection?.type === 'clip') return this.project.clips.find((c) => c.id === this.selection!.id);
+    if (this.selection?.type === 'sound') return linkedSound(this.project, this.selection.id)?.clip;
     const item = this.item;
     return item && 'clip' in item ? item.clip : undefined;
   }
   editClip = (change: Partial<Clip>, tag?: string): void => {
     const s = this.selection;
-    if (s?.type === 'clip') this.edit((p) => updateClip(p, s.id, change), tag);
+    if (s && s.type !== 'item' && this.project.clips.some((c) => c.id === s.id)) this.edit((p) => updateClip(p, s.id, change), tag);
+    else if (s?.type === 'sound') this.edit((p) => ({ ...p, items: p.items.map((i) => (i.type === 'overlay' && i.clip.id === s.id ? { ...i, clip: { ...i.clip, ...change } } : i)) }), tag);
     else if (s) this.editItem((i) => {
       if (!('clip' in i)) return i;
       const clip = { ...i.clip, ...change };

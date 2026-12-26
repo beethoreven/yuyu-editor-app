@@ -1,21 +1,23 @@
-import { AudioLines, Check, Download, Lock, Merge, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
+import { AudioLines, Check, Download, Eye, EyeOff, Lock, Merge, Move, Pencil, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type Adjust, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
 import { clipDuration, updateClip } from '../core/timeline';
+import { MAX_CAPTION_TRACKS, captionTracks, editCaptionTrack } from '../core/tracks';
 import { EFFECTS } from '../engine/looks';
 import { TRANSITIONS } from '../engine/renderer';
 import * as act from './actions';
-import { Chips, Colors, Slider, Toggle, clock } from './controls';
+import { Chips, Colors, Rename, Slider, Toggle, clock } from './controls';
 import { FilterThumbs } from './FilterThumbs';
 import { BeautyPanel, CoverPanel, CutoutPanel, DoodlePanel, EnhancePanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
+import { PositionPanel } from './PositionPanel';
 import { readSettings, saveSettings } from './settings';
 import { type CaptionStep, type Editor, type PanelName, useEditor, useTime } from './store';
 import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
   more: '更多', speed: '速度', volume: '音量', filter: '濾鏡', adjust: '調色', animate: '動畫', transition: '轉場', text: '文字',
-  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面', enhance: '修復畫質',
+  captions: '字幕', captionStyle: '字幕樣式', effects: '特效', canvas: '比例和背景', layer: '疊加方式', stickers: '貼紙', sounds: '音樂和音效', record: '錄旁白', themes: '主題', keyframes: '關鍵影格', cutout: '去背', beauty: '美顏', doodle: '畫筆', cover: '封面', enhance: '修復畫質', position: '位置',
 };
 
 export function Panel() {
@@ -214,7 +216,7 @@ function Styling({ style, onChange }: { style: TextStyle; onChange(s: Partial<Te
       <FontPicker value={style.font} onChange={(font) => onChange({ font })} />
       <Slider label="大小" value={style.size} min={0.03} max={0.3} step={0.005} neutral={e.item?.type === 'text' ? 0.1 : 0.06} show={(v) => String(Math.round(v * 1000))} onChange={(size) => onChange({ size }, 'size')} onDone={e.settle} />
       <div className="line"><span>文字顏色</span><Colors label="文字顏色" value={style.color} onChange={(color) => onChange({ color }, 'color')} /></div>
-      <div className="line"><span>外框顏色</span><Colors label="外框顏色" value={style.stroke?.color} onChange={(color) => onChange({ stroke: { color, width: style.stroke?.width || 0.08 } }, 'stroke')} /></div>
+      <div className="line"><span>外框顏色</span><Colors label="外框顏色" value={style.stroke?.color} none={{ name: '沒有外框', run: () => onChange({ stroke: undefined }) }} onChange={(color) => onChange({ stroke: { color, width: style.stroke?.width || 0.08 } }, 'stroke')} /></div>
       <Slider label="外框粗細" value={style.stroke?.width ?? 0} min={0} max={0.2} neutral={0.08} onChange={(width) => onChange({ stroke: width ? { color: style.stroke?.color ?? '#17151a', width } : undefined }, 'strokeWidth')} onDone={e.settle} />
       <div className="line"><span>對齊</span><Chips label="對齊" value={style.align} onChange={(align) => onChange({ align })} options={[{ value: 'left', name: '靠左' }, { value: 'center', name: '置中' }, { value: 'right', name: '靠右' }]} /></div>
       <Slider label="字距" value={style.letterSpacing} min={-0.1} max={0.5} neutral={0} onChange={(letterSpacing) => onChange({ letterSpacing }, 'spacing')} onDone={e.settle} />
@@ -256,7 +258,19 @@ function TextPanel() {
 }
 function CaptionStyle() {
   const e = useEditor();
-  return <><p className="note">會一次套用到全部字幕。在預覽上拖動字幕可以改位置。</p><Styling style={e.project.captionStyle} onChange={(s, tag) => e.edit((p) => ({ ...p, captionStyle: { ...p.captionStyle, ...s } }), tag)} /></>;
+  const { group } = e;
+  const several = captionTracks(e.project).length > 1;
+  return (
+    <>
+      <GroupTabs />
+      <p className="note">「{group.name}」的每一句會一起改。在預覽上拖動字幕可以改位置。</p>
+      <div className="row">
+        <button className="button small" onClick={() => e.show('position')}><Move size={16} />位置</button>
+        {several && <button className="button small" onClick={() => { e.edit((p) => ({ ...p, tracks: p.tracks.map((t) => (t.kind === 'caption' ? { ...t, style: group.style } : t)) })); e.say('每一組都換成這個樣式了', { label: '復原', run: () => e.history.undo() }); }}>套用到全部組</button>}
+      </div>
+      <Styling style={group.style} onChange={(s, tag) => e.edit((p) => editCaptionTrack(p, group.id, { style: { ...group.style, ...s } }), tag)} />
+    </>
+  );
 }
 
 const STEPS: { id: CaptionStep; name: string }[] = [{ id: 'listen', name: '聽寫' }, { id: 'proofread', name: 'AI 校對' }, { id: 'edit', name: '編修' }];
@@ -295,14 +309,49 @@ function CaptionPanel() {
   const e = useEditor();
   const count = act.captions(e).length;
   const step = stepOf(e);
-  return step === 'listen' ? <Listen count={count} /> : step === 'proofread' ? <Proofread count={count} /> : <CaptionList />;
+  return <><Groups />{step === 'listen' ? <Listen count={count} /> : step === 'proofread' ? <Proofread count={count} /> : <CaptionList key={e.group.id} />}</>;
+}
+
+/** 切換現在要處理哪一組。只有一組又是空的時候不用選。 */
+function GroupTabs() {
+  const e = useEditor();
+  const all = captionTracks(e.project);
+  if (all.length === 1 && !act.captions(e).length) return null;
+  return (
+    <div className="chips" role="radiogroup" aria-label="字幕組">
+      {all.map((t) => (
+        <button key={t.id} role="radio" aria-checked={t.id === e.group.id} className={`chip group-tab${t.id === e.group.id ? ' on' : ''}`} onClick={() => e.setGroup(t.id)}>
+          {t.hidden && <EyeOff size={14} />}<span>{t.name}</span><small>{act.captions(e, t.id).length}</small>
+        </button>
+      ))}
+      {all.length < MAX_CAPTION_TRACKS && <button className="chip" aria-label="加一組空的字幕" onClick={() => act.addGroup(e)}><Plus size={16} /></button>}
+    </div>
+  );
+}
+function Groups() {
+  const e = useEditor();
+  const [renaming, setRenaming] = useState(false);
+  const { group } = e;
+  if (captionTracks(e.project).length === 1 && !act.captions(e).length) return null;
+  const change = (c: { name?: string; hidden?: boolean }) => e.edit((p) => editCaptionTrack(p, group.id, c));
+  return (
+    <div className="groups">
+      <GroupTabs />
+      <span className="caption-tools">
+        <button aria-label="改這一組的名字" onClick={() => setRenaming(true)}><Pencil size={16} /></button>
+        <button aria-label={group.hidden ? '顯示這一組' : '先藏起來，預覽和輸出都不會出現'} onClick={() => change({ hidden: !group.hidden || undefined })}>{group.hidden ? <EyeOff size={16} /> : <Eye size={16} />}</button>
+        <button aria-label="刪掉這一組" onClick={() => act.deleteGroup(e)}><Trash2 size={16} /></button>
+      </span>
+      {renaming && <Rename name={group.name} onClose={() => setRenaming(false)} onSave={(name) => { change({ name }); setRenaming(false); }} />}
+    </div>
+  );
 }
 
 function Listen({ count }: { count: number }) {
   const e = useEditor();
   return (
     <>
-      <p className="note">{count ? `已經有 ${count} 句字幕，重新產生或匯入會整份換掉。` : '聽影片裡說的話，寫成一句一句對好時間的字幕。'}</p>
+      <p className="note">{count ? `「${e.group.name}」已經有 ${count} 句。再產生或匯入時，會問要多加一組還是換掉。` : '聽影片裡說的話，寫成一句一句對好時間的字幕。想只聽某一條音軌，點那條音軌再按「聽寫字幕」。'}</p>
       <div className="row">
         <button className="button small primary" onClick={() => e.openDialog('recognize')}><AudioLines size={17} />自動產生</button>
         <button className="button small" onClick={() => void act.importSrt(e)}><Upload size={16} />匯入 SRT</button>
@@ -341,13 +390,17 @@ function CaptionList() {
       <div className="row">
         <button className="button small" onClick={() => setFocus(act.addCaption(e))}><Plus size={17} />加一句</button>
         {!!list.length && <button className="button small" onClick={() => e.show('captionStyle')}>樣式</button>}
+        {!!list.length && <button className="button small" onClick={() => e.show('position')}><Move size={16} />位置</button>}
         {!!list.length && <button className="button small" onClick={() => void act.exportSrt(e)}><Download size={16} />匯出 SRT</button>}
+        {!!list.length && (e.marked.size
+          ? <><button className="button small" onClick={() => e.mark([])}>取消選取</button><button className="button small danger" onClick={() => act.remove(e)}><Trash2 size={16} />刪除 {e.marked.size} 個</button></>
+          : <button className="button small" onClick={() => act.markCaptions(e)}>全選</button>)}
       </div>
       {!list.length && <p className="note">還沒有字幕。把播放線移到要的地方，按「加一句」自己打。</p>}
       <ol className="caption-list">
         {list.map((c) => (
-          <li key={c.id} ref={c.id === current ? row : undefined} className={c.id === current ? 'on' : ''}>
-            <button className="caption-time" aria-label={`跳到 ${clock(c.start, true)}`} onClick={() => { e.player?.pause(); e.player?.seek(c.start); }}>{clock(c.start, true)}</button>
+          <li key={c.id} ref={c.id === current ? row : undefined} className={`${c.id === current ? 'on' : ''}${e.marked.has(c.id) ? ' marked' : ''}`}>
+            <button className="caption-time" data-tip="跳到這一句" aria-label={`跳到 ${clock(c.start, true)}`} onClick={() => { e.player?.pause(); e.player?.seek(c.start); }}>{clock(c.start, true)}</button>
             <textarea rows={1} value={c.text} placeholder="輸入字幕" autoFocus={c.id === focus} aria-label="字幕內容"
               onFocus={() => { setFocus(c.id); e.player?.pause(); if (c.id !== current) e.player?.seek(c.start); }} onBlur={e.settle}
               onChange={(x) => edit(c, x.target.value.replaceAll('\n', ''))}
@@ -358,10 +411,10 @@ function CaptionList() {
               }} />
             {focus === c.id && (
               <span className="caption-tools">
-                {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} title={`校對前：${c.original}`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c, c.original!)}><RotateCcw size={16} /></button>}
-                <button aria-label="從游標切開" title="從游標切開" onPointerDown={(x) => { x.preventDefault(); const box = x.currentTarget.closest('li')!.querySelector('textarea')!; act.splitCaption(e, c.id, box.selectionStart); }}><Scissors size={16} /></button>
-                <button aria-label="和下一句合併" title="和下一句合併" disabled={c === list.at(-1)} onClick={() => act.mergeCaption(e, c.id)}><Merge size={16} /></button>
-                <button aria-label="刪除這句" title="刪除這句" onClick={() => e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== c.id) }))}><Trash2 size={16} /></button>
+                {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} data-tip={`還原成校對前的「${c.original}」`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c, c.original!)}><RotateCcw size={16} /></button>}
+                <button aria-label="從游標切開" onPointerDown={(x) => { x.preventDefault(); const box = x.currentTarget.closest('li')!.querySelector('textarea')!; act.splitCaption(e, c.id, box.selectionStart); }}><Scissors size={16} /></button>
+                <button aria-label="和下一句合併" disabled={c === list.at(-1)} onClick={() => act.mergeCaption(e, c.id)}><Merge size={16} /></button>
+                <button aria-label="刪除這句" onClick={() => e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== c.id) }))}><Trash2 size={16} /></button>
               </span>
             )}
           </li>
@@ -385,7 +438,7 @@ function AdviceList() {
       <ol className="advice-list">
         {list.map((c) => (
           <li key={c.id}>
-            <button className="advice-time" aria-label={`從 ${clock(c.start, true)} 播放`} onClick={() => { e.player?.seek(c.start); void e.player?.play(); }}><Play size={14} />{clock(c.start, true)}</button>
+            <button className="advice-time" data-tip="從這一句開始播放" aria-label={`從 ${clock(c.start, true)} 播放`} onClick={() => { e.player?.seek(c.start); void e.player?.play(); }}><Play size={14} />{clock(c.start, true)}</button>
             <p className="advice-from">{c.text}</p>
             <div role="group" aria-label={`「${c.text}」的改法`}>
               {c.advice.options.map((o) => {
@@ -453,5 +506,5 @@ function LayerPanel() {
 
 const BODIES: Record<NonNullable<PanelName>, () => ReactNode> = {
   more: More, speed: Speed, volume: Volume, filter: Filter, adjust: Adjusting, animate: Animate, transition: Transition, text: TextPanel,
-  captions: CaptionPanel, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel, enhance: EnhancePanel,
+  captions: CaptionPanel, captionStyle: CaptionStyle, effects: Effects, canvas: Canvas, layer: LayerPanel, stickers: StickerPanel, sounds: SoundPanel, record: RecordPanel, themes: ThemePanel, keyframes: KeyframePanel, cutout: CutoutPanel, beauty: Beautify, doodle: DoodlePanel, cover: CoverPanel, enhance: EnhancePanel, position: PositionPanel,
 };

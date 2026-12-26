@@ -3,6 +3,7 @@ import { loadProject } from '../core/autosave';
 import type { Platform } from '../platform/platform';
 import { Dialog } from './controls';
 import { EditorScreen } from './EditorScreen';
+import { Tips } from './Tips';
 import { Home } from './Home';
 import { Editor } from './store';
 
@@ -43,6 +44,7 @@ export function App({ platform }: { platform: Platform }) {
       if (!editor) return false;
       const full = document.querySelector<HTMLButtonElement>('.leave-full');
       if (full) full.click();
+      else if (editor.marked.size) editor.mark([]);
       else if (editor.panel) editor.show(undefined);
       else if (editor.selection) editor.select(undefined);
       else document.querySelector<HTMLButtonElement>('.top .icon')?.click();
@@ -51,17 +53,16 @@ export function App({ platform }: { platform: Platform }) {
     Object.assign(window, { yuyuEditorBack: back });
   }, [editor]);
 
-  return editor
-    ? (
-      <>
-        <EditorScreen key={editor.id} editor={editor} onClose={() => void close()} />
-        {unsaved && (
-          <Dialog title="最後的改動還沒存好" onClose={() => setUnsaved(false)}>
-            <p>可能是磁碟空間不夠，或專案所在的磁碟拔掉了。處理好之後按「再存一次」。</p>
-            <div className="row end"><button className="button danger" onClick={() => void close(true)}>不存了，直接離開</button><button className="button primary" onClick={() => void close()}>再存一次</button></div>
-          </Dialog>
-        )}
-      </>
-    )
-    : <Home platform={platform} onOpen={open} error={error} onError={setError} />;
+  return (
+    <>
+      <Tips />
+      {editor ? <EditorScreen key={editor.id} editor={editor} onClose={() => void close()} /> : <Home platform={platform} onOpen={open} error={error} onError={setError} />}
+      {editor && unsaved && (
+        <Dialog title="最後的改動還沒存好" onClose={() => setUnsaved(false)}>
+          <p>可能是磁碟空間不夠，或專案所在的磁碟拔掉了。處理好之後按「再存一次」。</p>
+          <div className="row end"><button className="button danger" onClick={() => void close(true)}>不存了，直接離開</button><button className="button primary" onClick={() => void close()}>再存一次</button></div>
+        </Dialog>
+      )}
+    </>
+  );
 }

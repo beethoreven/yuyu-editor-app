@@ -156,7 +156,7 @@ export function cut(clip: Clip, offset: Micros): [Clip, Clip] | undefined {
   const length = clipDuration(clip);
   if (offset < MIN_DURATION || length - offset < MIN_DURATION) return undefined;
   const position = positionAt(clip, offset);
-  const left: Clip = { ...clip, fadeOut: 0, animateOut: undefined, transition: undefined };
+  const left: Clip = { ...clip, fadeOut: 0, animateOut: undefined, transition: undefined, ...(clip.before && { before: { ...clip.before, transition: undefined } }) };
   const right: Clip = { ...clip, id: newId(), fadeIn: 0, animateIn: undefined };
   if (clip.reverse) { left.in = position; right.out = position; } else { left.out = position; right.in = position; }
   right.keyframes = shiftKeys(clip.keyframes, offset);

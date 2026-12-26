@@ -1,14 +1,15 @@
-import { ChevronLeft, ChevronRight, ImagePlus, Undo2, Mic, Play, Plus, Square } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ImagePlus, Undo2, Mic, Play, Plus, Square } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { FONTS, SOUNDS, STICKERS } from '../assets/catalog';
 import { BEAUTY, type BeautyKey, NATURAL, PLAIN } from '../core/face';
 import { setKeyframe, transformAt } from '../core/keyframes';
 import { CUTOUT_MODES, type Cutout, type Item, type Keyframe, SECOND, type Transform, newClip, newId } from '../core/model';
-import { THEMES, applyTheme } from '../core/themes';
-import { totalDuration } from '../core/timeline';
+import { THEMES, applyTheme, clearTheme, themeOf } from '../core/themes';
+import { layout, slotAt, totalDuration } from '../core/timeline';
 import { needFont } from '../engine/fonts';
 import * as act from './actions';
 import { Chips, Colors, Slider, clock } from './controls';
+import { useFilterImages } from './FilterThumbs';
 import { type Editor, useEditor, usePlaying, useTime } from './store';
 
 export function StickerPanel() {
@@ -19,7 +20,7 @@ export function StickerPanel() {
     <>
       <div className="row"><button className="button small" onClick={() => void act.addOwnSticker(e)}><ImagePlus size={17} />用自己的圖片</button></div>
       <Chips label="貼紙分類" value={group} options={groups.map((g) => ({ value: g, name: g }))} onChange={setGroup} />
-      <div className="stickers">{STICKERS.filter((s) => s.group === group).map((s) => <button key={s.id} aria-label={s.name} title={s.name} onClick={() => act.addSticker(e, s.id)}><img src={s.url} alt="" loading="lazy" draggable={false} /></button>)}</div>
+      <div className="stickers">{STICKERS.filter((s) => s.group === group).map((s) => <button key={s.id} aria-label={s.name} onClick={() => act.addSticker(e, s.id)}><img src={s.url} alt="" loading="lazy" draggable={false} /></button>)}</div>
     </>
   );
 }
@@ -99,10 +100,25 @@ export function RecordPanel() {
 
 export function ThemePanel() {
   const e = useEditor();
+  const time = e.player?.time ?? 0;
+  const images = useFilterImages((slotAt(layout(e.project.clips), time) ?? layout(e.project.clips)[0])?.clip);
+  const now = themeOf(e.project);
+  const undo = { label: '復原', run: () => e.history.undo() };
+  const tile = (id: string, name: string, note: string, image: string | undefined, run: () => void) => {
+    const on = (now?.id ?? '') === id;
+    return (
+      <button key={id} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => { if (!on) run(); }}>
+        <i style={{ backgroundImage: image && `url(${image})` }}>{on && <Check size={18} strokeWidth={3} />}</i><b>{name}</b><small>{note}</small>
+      </button>
+    );
+  };
   return (
     <>
       <p className="note">一次套用濾鏡、轉場和字幕樣式，之後每一樣都還能自己改。</p>
-      <div className="themes">{THEMES.map((t) => <button key={t.id} onClick={() => { e.edit((p) => applyTheme(p, t)); e.say(`套用了「${t.name}」`, { label: '復原', run: () => e.history.undo() }); }}><b>{t.name}</b><small>{t.note}</small></button>)}</div>
+      <div className="themes" role="radiogroup" aria-label="主題">
+        {tile('', '原本的樣子', '不套用主題', images[''], () => { e.edit(clearTheme); e.say('回到套用主題之前的樣子了', undo); })}
+        {THEMES.map((t) => tile(t.id, t.name, t.note, images[t.filter.id], () => { e.edit((p) => applyTheme(p, t)); e.say(`套用了「${t.name}」：濾鏡、轉場和字幕樣式`, undo); }))}
+      </div>
     </>
   );
 }

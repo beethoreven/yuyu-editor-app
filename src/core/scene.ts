@@ -1,8 +1,9 @@
 import { transformAt } from './keyframes';
 import {
-  type CaptionItem, type Clip, type Micros, type Motion, type OverlayItem, type Project, type StickerItem, type TextItem, type TextStyle, type Transform,
-  defaultTransform,
+  type Anchor, type CaptionItem, type CaptionTrack, type Clip, type Item, type Micros, type Motion, type OverlayItem, type Project, type StickerItem, type TextItem, type TextStyle, type Transform,
+  defaultTextStyle, defaultTransform,
 } from './model';
+import { captionTrackOf, isVisual } from './tracks';
 import { clipDuration, layout, sourceTime } from './timeline';
 
 /** 某一刻的畫面要畫什麼。預覽和輸出都只看這個結果，所以兩邊一定一致。 */
@@ -15,15 +16,35 @@ export interface Layer {
   transform: Transform;
   blend: string;
 }
-export interface TextLayer { key: string; text: string; style: TextStyle; transform: Transform }
+/** 有 anchor 時，transform 的 x、y 是那一點的位置，不是中心。 */
+export interface TextLayer { key: string; text: string; style: TextStyle; transform: Transform; anchor?: Anchor }
 export interface StickerLayer { key: string; assetId: string; time: Micros; transform: Transform }
 export interface Scene {
   base: { from: Layer; to?: Layer; transition?: { id: string; progress: number } } | undefined;
-  effects: { id: string; strength: number; time: Micros; progress: number }[];
-  overlays: Layer[];
-  stickers: StickerLayer[];
-  texts: TextLayer[];
+  /** 疊在影片上的東西，由下往上。特效會影響它下面的所有東西。 */
+  above: (
+    | { type: 'effect'; effect: EffectLayer } | { type: 'overlay'; layer: Layer } | { type: 'sticker'; sticker: StickerLayer } | { type: 'text'; text: TextLayer }
+  )[];
 }
+export interface EffectLayer { id: string; strength: number; time: Micros; progress: number }
+
+const ANCHORS: Record<Anchor, [number, number]> = {
+  topleft: [0, 0], top: [0.5, 0], topright: [1, 0], left: [0, 0.5], center: [0.5, 0.5], right: [1, 0.5], bottomleft: [0, 1], bottom: [0.5, 1], bottomright: [1, 1],
+};
+interface Point { x: number; y: number }
+/** 某個東西的 anchor 那一點在哪裡。size 是它佔畫面的比例。 */
+export const pointOf = (center: Point, size: Point, anchor: Anchor): Point => {
+  const [a, b] = ANCHORS[anchor];
+  return { x: center.x + (a - 0.5) * size.x, y: center.y + (b - 0.5) * size.y };
+};
+/** 反過來：anchor 那一點要放在 point 時，中心在哪裡。 */
+export const centerOf = (point: Point, size: Point, anchor: Anchor): Point => {
+  const [a, b] = ANCHORS[anchor];
+  return { x: point.x - (a - 0.5) * size.x, y: point.y - (b - 0.5) * size.y };
+};
+/** 文字畫出來多大之後才知道中心在哪裡。 */
+export const placedText = (t: TextLayer, size: { width: number; height: number }, canvas: { width: number; height: number }): Transform =>
+  (t.anchor ? { ...t.transform, ...centerOf(t.transform, { x: size.width / canvas.width, y: size.height / canvas.height }, t.anchor) } : t.transform);
 
 export const MOTIONS: Record<string, { name: string; apply(t: Transform, hidden: number): Transform }> = {
   fade: { name: '淡入淡出', apply: (t, h) => ({ ...t, opacity: t.opacity * (1 - h) }) },
@@ -68,7 +89,7 @@ export function sceneAt(p: Project, time: Micros): Scene {
   const end = slots.at(-1)?.end ?? 0;
   const at = end && time >= end ? end - 1 : Math.max(0, time);
   const now = slots.filter((s) => at >= s.start && at < s.end);
-  const scene: Scene = { base: undefined, effects: [], overlays: [], stickers: [], texts: [] };
+  const scene: Scene = { base: undefined, above: [] };
   if (now.length) {
     const [a, b] = now;
     scene.base = { from: layer(a.clip, at - a.start) };
@@ -77,17 +98,20 @@ export function sceneAt(p: Project, time: Micros): Scene {
       scene.base.transition = { id: a.clip.transition!.id, progress: (at - b.start) / a.transition };
     }
   }
-  for (const item of p.items) {
+  const order = new Map(p.tracks.map((t, i) => [t.id, i]));
+  const level = (i: Item) => order.get((i.type === 'caption' ? captionTrackOf(p, i)?.id : 'track' in i ? i.track : undefined) ?? '') ?? p.tracks.length;
+  const shown = p.items.filter(isVisual).filter((i) => { const t = (end ? at : time) - i.start; return t >= 0 && t < i.duration; });
+  for (const item of shown.sort((a, b) => level(a) - level(b))) {
     const local = (end ? at : time) - item.start;
-    if (local < 0 || local >= item.duration) continue;
     switch (item.type) {
-      case 'effect':
-        scene.effects.push({ id: item.effectId, strength: item.strength, time: local, progress: local / item.duration });
-        break;
-      case 'overlay': scene.overlays.push(overlay(item, local)); break;
-      case 'sticker': scene.stickers.push(sticker(item, local)); break;
-      case 'text': scene.texts.push(words(item, local)); break;
-      case 'caption': scene.texts.push(caption(p, item)); break;
+      case 'effect': scene.above.push({ type: 'effect', effect: { id: item.effectId, strength: item.strength, time: local, progress: local / item.duration } }); break;
+      case 'overlay': scene.above.push({ type: 'overlay', layer: overlay(item, local) }); break;
+      case 'sticker': scene.above.push({ type: 'sticker', sticker: sticker(item, local) }); break;
+      case 'text': scene.above.push({ type: 'text', text: words(item, local) }); break;
+      case 'caption': {
+        const track = captionTrackOf(p, item);
+        if (!track?.hidden) scene.above.push({ type: 'text', text: caption(item, track) });
+      }
     }
   }
   return scene;
@@ -95,8 +119,8 @@ export function sceneAt(p: Project, time: Micros): Scene {
 const overlay = (i: OverlayItem, t: Micros) => layer(i.clip, Math.min(t, clipDuration(i.clip) - 1), i.blend);
 const sticker = (i: StickerItem, t: Micros): StickerLayer => ({ key: i.id, assetId: i.assetId, time: t, transform: moving(i, t, i.duration) });
 const words = (i: TextItem, t: Micros): TextLayer => ({ key: i.id, text: i.text, style: i.style, transform: moving(i, t, i.duration) });
-const caption = (p: Project, i: CaptionItem): TextLayer => ({
-  key: i.id, text: i.text, style: i.style ?? p.captionStyle, transform: { ...defaultTransform(), ...p.captionPosition },
+const caption = (i: CaptionItem, track: CaptionTrack | undefined): TextLayer => ({
+  key: i.id, text: i.text, style: i.style ?? track?.style ?? defaultTextStyle(), transform: { ...defaultTransform(), ...track?.position }, anchor: track?.anchor ?? 'center',
 });
 
 const RATIOS = { '1:1': 1, '4:5': 4 / 5, '4:3': 4 / 3, '3:4': 3 / 4, '16:9': 16 / 9, '9:16': 9 / 16 };

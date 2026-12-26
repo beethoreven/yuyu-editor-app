@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
+import type { Clip } from '../core/model';
 import { FILTERS } from '../engine/looks';
 import { useEditor } from './store';
 
 const [W, H] = [96, 96];
-/** 用目前這一格畫面做出每個濾鏡的縮圖。 */
-export function FilterThumbs({ value, onChange }: { value: string | undefined; onChange(id: string | undefined): void }) {
+/** 用片段的一格畫面做出每個濾鏡的縮圖，空字串是原圖。 */
+export function useFilterImages(clip: Clip | undefined): Record<string, string> {
   const e = useEditor();
   const [urls, setUrls] = useState<Record<string, string>>({});
-  const id = e.clip?.id;
-  const media = e.clip && e.project.media[e.clip.mediaId];
-  const second = e.clip ? (e.clip.freezeAt ?? (e.clip.in + e.clip.out) / 2) / 1e6 : 0;
-  const source = media && e.thumbs.image(media, second);
+  const id = clip?.id;
+  const media = clip && e.project.media[clip.mediaId];
+  const second = clip ? (clip.freezeAt ?? (clip.in + clip.out) / 2) / 1e6 : 0;
+  const source = media && e.thumbs.image(media, second, true);
   useEffect(() => {
     if (!source) return;
     let stop = false;
@@ -38,6 +39,12 @@ export function FilterThumbs({ value, onChange }: { value: string | undefined; o
     })().catch(() => {});
     return () => { stop = true; };
   }, [source, id, e.project.luts]);
+  return urls;
+}
+
+export function FilterThumbs({ value, onChange }: { value: string | undefined; onChange(id: string | undefined): void }) {
+  const e = useEditor();
+  const urls = useFilterImages(e.clip);
   const own = new Set(e.project.luts?.map((l) => l.id));
   return (
     <div className="filters" role="radiogroup" aria-label="濾鏡">

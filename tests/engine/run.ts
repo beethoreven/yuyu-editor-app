@@ -1,6 +1,6 @@
 /** 在真正的 Electron 裡跑引擎：著色器、顏色轉換、逐格位置、聲音與輸出。 */
 import fontUrl from '../../src/assets/fonts/jf-openhuninn-2.1.ttf?url';
-import { type Project, SECOND, defaultTextStyle, defaultTransform, newClip, newProject } from '../../src/core/model';
+import { type CaptionTrack, type Project, SECOND, type Track, defaultTextStyle, defaultTransform, newClip, newProject } from '../../src/core/model';
 import { totalDuration, updateClip } from '../../src/core/timeline';
 import { renderAudio } from '../../src/engine/audio';
 import { exportVideo } from '../../src/engine/exporter';
@@ -74,6 +74,27 @@ const steps: Record<string, (arg?: string) => Promise<unknown>> = {
     await late.render(updateClip(p, p.clips[0].id, { filter: { id: 'mono', strength: 1 } }), 0);
     out['文字後的濾鏡'] = [pixel(late.renderer, 0.25, 0.5), late.renderer.gl.getError()];
     late.dispose();
+    stage.dispose();
+    return out;
+  },
+  /** 特效放在上面才影響字幕，放在下面不會；兩組字幕疊在一起時，上面那組蓋住下面那組。 */
+  async stacking() {
+    const stage = new Stage(new OffscreenCanvas(960, 540), pool, true);
+    const base = await build('grey_sdr.mp4');
+    const group = (id: string, color: string): CaptionTrack => ({
+      id, kind: 'caption', name: id, style: { ...defaultTextStyle(), size: 0.3, stroke: undefined, background: { color, radius: 0 } }, position: { x: 0.5, y: 0.5 }, anchor: 'center',
+    });
+    const line = (track: string) => ({ id: `c-${track}`, type: 'caption' as const, track, text: '一', start: 0, duration: SECOND });
+    const effect: Track = { id: 'e', kind: 'effect' };
+    const [red, blue] = [group('red', '#ff0000'), group('blue', '#0000ff')];
+    const items = [line('red'), { id: 'fx', type: 'effect' as const, track: 'e', effectId: 'old', strength: 1, start: 0, duration: SECOND }];
+    const look = async (p: Partial<Project>) => { await stage.render({ ...base, ...p }, 0); return pixel(stage.renderer, 0.5, 0.36); };
+    const out = {
+      '特效在字幕下面': await look({ tracks: [effect, red], items }),
+      '特效在字幕上面': await look({ tracks: [red, effect], items }),
+      '藍色組在上面': await look({ tracks: [red, blue], items: [line('blue'), line('red')] }),
+      '紅色組在上面': await look({ tracks: [blue, red], items: [line('blue'), line('red')] }),
+    };
     stage.dispose();
     return out;
   },

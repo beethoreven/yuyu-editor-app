@@ -1,11 +1,13 @@
+import { Check } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toTaiwan } from '../core/chinese';
 import { type CaptionItem, SECOND, newId } from '../core/model';
+import { soundSources, sourceOf, usualSources } from '../core/sound';
 import { type Quiet, SPEECH_RATE, type SpeechModel, findQuiet, silentRanges, toCues } from '../core/speech';
 import { removeRanges, totalDuration } from '../core/timeline';
-import { extractSpeech, soundPieces, speechOnly } from '../engine/audio';
-import { captions } from './actions';
-import { Dialog, Slider, Toggle, clock } from './controls';
+import { extractSpeech } from '../engine/audio';
+import { addCaptionSets, captionRoom, filledGroups, swapCaptions } from './actions';
+import { Chips, Dialog, Slider, Toggle, clock } from './controls';
 import { SpeechModels } from './SpeechModels';
 import { type Editor, useEditor } from './store';
 
@@ -15,7 +17,12 @@ function join(parts: Int16Array[]): Int16Array {
   for (const p of parts) { all.set(p, at); at += p.length; }
   return all;
 }
-const hasSpeech = (e: Editor) => soundPieces(speechOnly(e.project)).length > 0;
+/** 選了某一條音軌再打開時就只聽那一條，沒選就聽平常會有人說話的。 */
+const startingSources = (e: Editor): string[] => {
+  if (e.selection?.type === 'sound') return [e.project.clips.some((c) => c.id === e.selection!.id) ? 'clips' : 'overlay'];
+  const item = e.item;
+  return item && (item.type === 'music' || item.type === 'voice') ? [sourceOf(e.project, item)] : usualSources(e.project);
+};
 
 /** 辨識 → 斷句 → 簡轉繁 → 放進字幕軌。 */
 export function RecognizeDialog({ onClose }: { onClose(): void }) {
@@ -25,17 +32,22 @@ export function RecognizeDialog({ onClose }: { onClose(): void }) {
   const [error, setError] = useState<string>();
   const stopped = useRef(false);
   const ready = useCallback((m: SpeechModel | undefined) => setModel(m), []);
-  const existing = captions(e).length;
+  const filled = filledGroups(e);
+  const room = captionRoom(e);
+  const [target, setTarget] = useState(room ? 'new' : e.group.id);
+
+  const sources = soundSources(e.project);
+  const [keep, setKeep] = useState(() => startingSources(e));
 
   const start = async () => {
-    if (!hasSpeech(e)) { setError('這支影片沒有可以辨識的聲音，確認一下「原聲」有沒有打開'); return; }
+    if (!keep.length) { setError(sources.length ? '先選要聽哪一條聲音' : '這支影片沒有可以聽寫的聲音'); return; }
     stopped.current = false;
     setError(undefined);
     const project = e.project;
     const parts: Int16Array[] = [];
     e.platform.awake(true);
     const sound = async function* () {
-      for await (const part of extractSpeech(e.pool, project, (ratio) => setWork({ step: '正在取出聲音', ratio }))) {
+      for await (const part of extractSpeech(e.pool, project, (ratio) => setWork({ step: '正在取出聲音', ratio }), keep)) {
         if (stopped.current) throw new Error('已取消');
         parts.push(part);
         yield part;
@@ -44,15 +56,14 @@ export function RecognizeDialog({ onClose }: { onClose(): void }) {
     };
     try {
       const tokens = await e.platform.speech.transcribe(model!, sound(), (ratio) => setWork({ step: '正在聽寫', ratio }));
-      const cues = toCues(tokens, findQuiet(join(parts), 0.25 * SECOND));
+      const cues = toCues(tokens, findQuiet(join(parts), 0.08 * SECOND));
       if (!cues.length) { setWork(undefined); setError('沒有聽到說話的聲音'); return; }
       const lines = toTaiwan(cues.map((c) => c.text));
       const end = totalDuration(project);
       const items = cues.filter((c) => c.start < end).map((c, i): CaptionItem => ({
         id: newId(), type: 'caption', text: lines[i], start: c.start, duration: Math.min(c.end, end) - c.start,
       }));
-      e.edit((p) => ({ ...p, items: [...p.items.filter((i) => i.type !== 'caption'), ...items] }));
-      e.say(`加好了 ${items.length} 句字幕`);
+      if (target === 'new') { addCaptionSets(e, [{ name: '', captions: items }]); e.say(`加好了 ${items.length} 句字幕`); } else swapCaptions(e, target, items);
       e.showCaptions(await e.platform.claude.hasKey() ? 'proofread' : 'edit');
       onClose();
     } catch (x) {
@@ -72,12 +83,45 @@ export function RecognizeDialog({ onClose }: { onClose(): void }) {
       ) : (
         <>
           {error && <p className="notice" role="alert">{error}</p>}
+          {sources.length > 1 && (
+            <div className="line"><span>要聽哪一條聲音</span>
+              <div className="chips" role="group" aria-label="要聽哪一條聲音">
+                {sources.map((s) => {
+                  const on = keep.includes(s.id);
+                  return <button key={s.id} type="button" aria-pressed={on} className={on ? 'chip source on' : 'chip source'} onClick={() => setKeep(on ? keep.filter((k) => k !== s.id) : [...keep, s.id])}>{on && <Check size={15} strokeWidth={3} />}<span>{s.name}</span></button>;
+                })}
+              </div>
+            </div>
+          )}
           <SpeechModels platform={e.platform} onReady={ready} />
           <p className="note">會找出有人說話的地方，寫成一句一句對好時間的字幕。聽錯的字之後可以再改。</p>
-          {existing > 0 && <p className="note">現在的 {existing} 句字幕會被換掉，之後可以復原。</p>}
+          {filled.length > 0 && (
+            <div className="line"><span>已經有字幕了，這次的要放在哪裡</span>
+              <Chips label="放在哪一組" value={target} onChange={setTarget} options={[...(room ? [{ value: 'new', name: '多加一組' }] : []), ...filled.map((t) => ({ value: t.id, name: `換掉「${t.name}」` }))]} />
+            </div>
+          )}
           <div className="row end"><button className="button" onClick={onClose}>取消</button><button className="button primary" disabled={!model} onClick={() => void start()}>{model ? '開始' : '先下載模型'}</button></div>
         </>
       )}
+    </Dialog>
+  );
+}
+
+/** 已經有字幕時又放進一個字幕檔：多一組，還是換掉哪一組。 */
+export function CaptionTargetDialog({ onClose }: { onClose(): void }) {
+  const e = useEditor();
+  const set = e.incoming;
+  if (!set) return null;
+  const done = (put: () => void) => { onClose(); put(); e.incoming = undefined; e.showCaptions('edit'); };
+  const room = captionRoom(e);
+  return (
+    <Dialog title={`「${set.name}」有 ${set.captions.length} 句字幕`} onClose={onClose}>
+      <p>{room ? '要多加一組，還是換掉現在的？' : '已經有 3 組字幕了，要換掉哪一組？'}</p>
+      <div className="choices">
+        {room > 0 && <button className="button primary" onClick={() => done(() => { addCaptionSets(e, [set]); e.say(`多加了一組「${set.name}」`, { label: '復原', run: () => e.history.undo() }); })}>多加一組</button>}
+        {filledGroups(e).map((t) => <button key={t.id} className="button" onClick={() => done(() => swapCaptions(e, t.id, set.captions))}>換掉「{t.name}」</button>)}
+        <button className="button" onClick={onClose}>取消</button>
+      </div>
     </Dialog>
   );
 }
@@ -92,7 +136,7 @@ export function SilenceDialog({ onClose }: { onClose(): void }) {
   const [error, setError] = useState<string>();
   useEffect(() => {
     let stop = false;
-    if (!hasSpeech(e)) { setError('這支影片沒有聲音可以判斷'); return; }
+    if (!usualSources(e.project).length) { setError('這支影片沒有聲音可以判斷'); return; }
     void (async () => {
       const parts: Int16Array[] = [];
       for await (const part of extractSpeech(e.pool, e.project, setRatio)) { if (stop) return; parts.push(part); }

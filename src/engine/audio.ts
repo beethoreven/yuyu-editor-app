@@ -1,5 +1,6 @@
 import { AudioBufferSink } from 'mediabunny';
 import { type Clip, type Micros, type Project, SECOND } from '../core/model';
+import { speechOnly } from '../core/sound';
 import { SPEECH_RATE } from '../core/speech';
 import { clipDuration, layout, totalDuration } from '../core/timeline';
 import type { MediaPool } from './frames';
@@ -181,14 +182,9 @@ export async function* renderAudio(pool: MediaPool, p: Project, seconds = 10, ch
   }
 }
 
-/** 只留下會有人說話的聲音，音量拉回正常。時間和時間軸一致。 */
-export function speechOnly(p: Project): Project {
-  const plain = (c: Clip): Clip => ({ ...c, volume: 1, fadeIn: 0, fadeOut: 0 });
-  return { ...p, clips: p.clips.map(plain), items: p.items.filter((i) => i.type === 'voice') };
-}
-/** 取出 16kHz 單聲道的說話聲。 */
-export async function* extractSpeech(pool: MediaPool, p: Project, onProgress: (ratio: number) => void = () => {}): AsyncGenerator<Int16Array> {
-  const only = speechOnly(p);
+/** 取出 16kHz 單聲道的說話聲。keep 是要聽哪幾種聲音，見 soundSources。 */
+export async function* extractSpeech(pool: MediaPool, p: Project, onProgress: (ratio: number) => void = () => {}, keep?: string[]): AsyncGenerator<Int16Array> {
+  const only = speechOnly(p, keep);
   const total = (totalDuration(only) / SECOND) * SPEECH_RATE;
   let done = 0;
   for await (const buffer of renderAudio(pool, only, 30, 1, SPEECH_RATE)) {

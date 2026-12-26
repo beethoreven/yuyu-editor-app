@@ -5,6 +5,8 @@ import { type Advice, type CaptionItem, type Clip, type Item, type Media, type P
 import { readSettings } from './settings';
 import { transformAt } from '../core/keyframes';
 import { formatSrt, parseSrt } from '../core/srt';
+import { MAX_CAPTION_TRACKS, addCaptionTrack, captionTracks, captionsIn, editCaptionTrack, freshName, newCaptionTrack, removeCaptionTrack, replaceCaptions } from '../core/tracks';
+import { linkedSound, muteClip, soundItem } from '../core/sound';
 import { thin } from '../core/track';
 import { cutItem, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, removeClip, slotAt, splitAt, totalDuration, updateClip } from '../core/timeline';
 import { addFont } from '../engine/fonts';
@@ -147,7 +149,8 @@ export async function loadOwnAssets(e: Editor): Promise<void> {
   e.player?.refresh();
 }
 
-export const captions = (e: Editor): CaptionItem[] => e.project.items.filter((i): i is CaptionItem => i.type === 'caption').sort((a, b) => a.start - b.start);
+/** 目前那一組的字幕。 */
+export const captions = (e: Editor, group = e.group.id): CaptionItem[] => captionsIn(e.project, group);
 export function addCaption(e: Editor): string {
   const list = captions(e);
   const at = now(e);
@@ -156,7 +159,7 @@ export function addCaption(e: Editor): string {
   const next = list.find((c) => c.start > start);
   const duration = Math.min(2 * SECOND, next ? next.start - start : Infinity);
   if (duration < SECOND / 5) { e.say('這裡已經有字幕了，換個位置再加'); return ''; }
-  const item: CaptionItem = { id: newId(), type: 'caption', text: '', start, duration };
+  const item: CaptionItem = { id: newId(), type: 'caption', track: e.group.id, text: '', start, duration };
   e.edit((p) => ({ ...p, items: [...p.items, item] }));
   return item.id;
 }
@@ -180,21 +183,24 @@ export function splitCaption(e: Editor, id: string, position: number) {
   ])) }));
 }
 /** 還沒決定的校對建議。那一句之後自己改過，建議就不算數。 */
-export const pendingAdvice = (e: Editor): (CaptionItem & { advice: Advice })[] =>
-  captions(e).filter((c): c is CaptionItem & { advice: Advice } => !!c.advice && c.advice.from === c.text);
+export const pendingAdvice = (e: Editor, group = e.group.id): (CaptionItem & { advice: Advice })[] =>
+  captions(e, group).filter((c): c is CaptionItem & { advice: Advice } => !!c.advice && c.advice.from === c.text);
 /** 放進新的建議，濾掉以前看過沒採用的。回傳有幾句。 */
-export function addAdvice(e: Editor, found: Map<string, Advice>): number {
-  const kept = new Map(captions(e).flatMap((c): [string, Advice][] => {
+export function addAdvice(e: Editor, found: Map<string, Advice>, group = e.group.id): number {
+  const mine = new Set(captions(e, group).map((c) => c.id));
+  const kept = new Map(captions(e, group).flatMap((c): [string, Advice][] => {
     const a = found.get(c.id);
     const options = a?.options.filter((o) => !c.declined?.includes(o)) ?? [];
     return a && options.length ? [[c.id, { ...a, options }]] : [];
   }));
   e.setPicks({});
-  if (kept.size || pendingAdvice(e).length) e.edit((p) => ({ ...p, items: p.items.map((i) => (i.type === 'caption' ? { ...i, advice: kept.get(i.id) } : i)) }));
+  if (kept.size || pendingAdvice(e, group).length) e.edit((p) => ({ ...p, items: p.items.map((i) => (i.type === 'caption' && mine.has(i.id) ? { ...i, advice: kept.get(i.id) } : i)) }));
   return kept.size;
 }
 /** 把字幕文字送給 Claude 找問題，結果放進建議清單，不直接改字幕。在背景跑，可以繼續剪。 */
 export const proofreadCaptions = (e: Editor, words: string) => e.work('正在校對字幕', async (progress, signal) => {
+  // 校對途中可能切去看另一組，建議要放回開始時的那一組。
+  const group = e.group.id;
   const list = captions(e).filter((c) => c.text.trim());
   const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('已取消'))));
   const done = await Promise.race([cancelled, proofread(list.map((c) => c.text), words, readSettings().claudeModel, (r) => {
@@ -202,10 +208,11 @@ export const proofreadCaptions = (e: Editor, words: string) => e.work('正在校
     return e.platform.claude.ask(r);
   }, progress)]);
   if (done.error && !done.advice.size) throw done.error;
-  const count = addAdvice(e, new Map([...done.advice].map(([i, a]): [string, Advice] => [list[i].id, a])));
+  const count = addAdvice(e, new Map([...done.advice].map(([i, a]): [string, Advice] => [list[i].id, a])), group);
   const missed = done.skipped ? `，有 ${done.skipped} 句沒校對到${done.error ? `：${done.error.message}` : ''}` : '';
-  e.say(count ? `有 ${count} 句的建議${missed}` : `沒有新的建議${missed}`, count && e.panel !== 'captions' ? { label: '看建議', run: () => e.showCaptions('proofread') } : undefined);
-  if (!count && !done.skipped && e.panel === 'captions') e.showCaptions('edit');
+  const looking = e.panel === 'captions' && e.group.id === group;
+  e.say(count ? `有 ${count} 句的建議${missed}` : `沒有新的建議${missed}`, count && !looking ? { label: '看建議', run: () => { e.setGroup(group); e.showCaptions('proofread'); } } : undefined);
+  if (!count && !done.skipped && looking) e.showCaptions('edit');
 });
 /** 採用選好的改法；沒選的保留原句，下次不再提。 */
 export function applyAdvice(e: Editor) {
@@ -224,29 +231,98 @@ export function applyAdvice(e: Editor) {
   e.showCaptions('edit');
   e.say(changed ? `改好了 ${changed} 句` : '都保留原句', { label: '復原', run: () => e.history.undo() });
 }
-export const importSrt = guard(async (e) => {
-  const [file] = await e.platform.pick('subtitle', false);
-  if (!file) return;
+type CaptionSet = NonNullable<Editor['incoming']>;
+async function readSrt(e: Editor, file: Picked): Promise<CaptionSet> {
   const bytes = await e.platform.open(e.id, file.location);
-  const raw = await (await readAll(bytes)).arrayBuffer();
-  bytes.close?.();
+  let raw: ArrayBuffer;
+  try { raw = await (await readAll(bytes)).arrayBuffer(); } finally { bytes.close?.(); }
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { text = new TextDecoder('big5').decode(raw); }
-  const cues = parseSrt(text);
-  if (!cues.length) { e.say('這個檔案裡沒有讀到字幕'); return; }
-  const items = cues.map((c): CaptionItem => ({ id: newId(), type: 'caption', text: c.text, start: c.start, duration: c.end - c.start }));
-  e.edit((p) => ({ ...p, items: [...p.items.filter((i) => i.type !== 'caption'), ...items] }));
-  e.say(`匯入了 ${cues.length} 句字幕`);
+  return {
+    name: file.name.replace(/\.srt$/i, ''),
+    captions: parseSrt(text).map((c): CaptionItem => ({ id: newId(), type: 'caption', text: c.text, start: c.start, duration: c.end - c.start })),
+  };
+}
+const emptyGroups = (e: Editor) => captionTracks(e.project).filter((t) => !captions(e, t.id).length);
+/** 還放得下幾組字幕，空的組也算。 */
+export const captionRoom = (e: Editor): number => MAX_CAPTION_TRACKS - captionTracks(e.project).length + emptyGroups(e).length;
+/** 有字幕的組。 */
+export const filledGroups = (e: Editor) => captionTracks(e.project).filter((t) => captions(e, t.id).length);
+
+/** 每一份各成一組，先用空的組；都疊在預設位置，由使用者自己拉開。 */
+export function addCaptionSets(e: Editor, sets: CaptionSet[]): void {
+  const empty = emptyGroups(e).map((t) => t.id);
+  let first: string | undefined;
+  e.edit((p) => sets.reduce((q, set) => {
+    const reuse = empty.shift();
+    const track = newCaptionTrack(set.name || freshName(q), captionTracks(q)[0]);
+    const id = reuse ?? track.id;
+    first ??= id;
+    const next = reuse ? (set.name ? editCaptionTrack(q, reuse, { name: set.name }) : q) : addCaptionTrack(q, track);
+    return replaceCaptions(next, id, set.captions);
+  }, p));
+  if (first) e.setGroup(first);
+}
+export function swapCaptions(e: Editor, group: string, list: CaptionItem[]): void {
+  const old = captions(e, group).length;
+  const { name } = captionTracks(e.project).find((t) => t.id === group)!;
+  e.edit((p) => replaceCaptions(p, group, list));
+  e.setGroup(group);
+  e.say(`「${name}」換成新的 ${list.length} 句，原本有 ${old} 句`, { label: '復原', run: () => e.history.undo() });
+}
+export const importSrt = guard(async (e, picked?: Picked[]) => {
+  const files = picked ?? await e.platform.pick('subtitle', true);
+  if (!files.length) return;
+  const sets = await Promise.all(files.map((f) => readSrt(e, f)));
+  const blank = files.find((_, i) => !sets[i].captions.length);
+  if (blank) { e.say(`「${blank.name}」裡沒有讀到字幕`); return; }
+  // 只放一個、又已經有字幕時，不知道是要換掉還是多一組，要問。
+  if (sets.length === 1 && filledGroups(e).length) { e.incoming = sets[0]; e.openDialog('captionTarget'); return; }
+  const room = captionRoom(e);
+  if (sets.length > room) { e.say(room ? `字幕最多 ${MAX_CAPTION_TRACKS} 組，現在還能再加 ${room} 組` : `字幕已經有 ${MAX_CAPTION_TRACKS} 組了，請一次放一個檔案，選要換掉哪一組`); return; }
+  addCaptionSets(e, sets);
   e.showCaptions('edit');
+  e.say(sets.length > 1 ? `加了 ${sets.length} 組字幕，先疊在同一個位置，在畫面上拖開就好` : `匯入了 ${sets[0].captions.length} 句字幕`);
 });
+export function addGroup(e: Editor): void {
+  const track = newCaptionTrack(freshName(e.project), e.group);
+  e.edit((p) => addCaptionTrack(p, track));
+  e.setGroup(track.id);
+  e.showCaptions('edit');
+}
+/** 至少留一組；只剩一組時只清掉裡面的字幕。 */
+export function deleteGroup(e: Editor): void {
+  const { id, name } = e.group;
+  const only = captionTracks(e.project).length === 1;
+  e.edit((p) => (only ? replaceCaptions(p, id, []) : removeCaptionTrack(p, id)));
+  e.say(`刪掉了「${name}」`, { label: '復原', run: () => { e.history.undo(); e.setGroup(id); } });
+}
+/** 拖進來的檔案：字幕檔當字幕，其他當影片、照片或聲音。 */
+export async function dropFiles(e: Editor, files: Picked[]): Promise<void> {
+  const subtitle = (f: Picked) => /\.srt$/i.test(f.name);
+  const media = files.filter((f) => !subtitle(f));
+  const subtitles = files.filter(subtitle);
+  if (media.length) await addClips(e, media);
+  if (subtitles.length) await importSrt(e, subtitles);
+}
 export const exportSrt = guard(async (e) => {
-  const saved = await e.platform.saveText(`${e.project.name}.srt`, formatSrt(captions(e).filter((c) => c.text.trim()).map((c) => ({ start: c.start, end: c.start + c.duration, text: c.text }))));
+  const saved = await e.platform.saveText(`${e.project.name}${captionTracks(e.project).length > 1 ? ` ${e.group.name}` : ''}.srt`, formatSrt(captions(e).filter((c) => c.text.trim()).map((c) => ({ start: c.start, end: c.start + c.duration, text: c.text }))));
   if (saved) e.say('字幕檔存好了', saved.reveal && { label: '打開位置', run: saved.reveal });
 });
 
 export function split(e: Editor) {
-  const item = e.item;
   const at = now(e);
+  if (e.selection?.type === 'sound') {
+    // 只切聲音，畫面不動，所以要先獨立出來。
+    const sound = linkedSound(e.project, e.selection.id);
+    const local = sound ? at - sound.start : 0;
+    if (!sound || local < SECOND / 10 || sound.duration - local < SECOND / 10) { e.say('把播放線移到它中間再分割'); return; }
+    const [left, right] = cutItem(soundItem(sound, newId()), local);
+    e.edit((p) => { const q = muteClip(p, sound.clip.id); return { ...q, items: [...q.items, left, right] }; });
+    e.select({ type: 'item', id: right.id });
+    return;
+  }
+  const item = e.item;
   if (!item) {
     const before = e.project;
     e.edit((p) => splitAt(p, at));
@@ -268,15 +344,37 @@ export const freeze = (e: Editor) => e.edit((p) => freezeAt(p, now(e)));
 export function duplicate(e: Editor) {
   const s = e.selection;
   if (s?.type === 'clip') { e.edit((p) => duplicateClip(p, s.id)); return; }
-  const item = e.item;
+  const sound = s?.type === 'sound' ? linkedSound(e.project, s.id) : undefined;
+  const item = sound ? soundItem(sound, newId()) : e.item;
   if (!item) return;
   const copy = { ...item, id: newId(), start: item.start + item.duration } as Item;
   if ('clip' in copy) copy.clip = { ...copy.clip, id: newId() };
   add(e, copy);
 }
+/** 一次選好幾個時，一起往前或往後移；最前面的碰到開頭就停。 */
+export const slideMarked = (e: Editor, delta: Micros) => e.edit((p) => {
+  const earliest = Math.min(...p.items.filter((i) => e.marked.has(i.id)).map((i) => i.start));
+  const by = Math.max(-earliest, Math.round(delta));
+  return { ...p, items: p.items.map((i) => (e.marked.has(i.id) ? { ...i, start: i.start + by } : i)) };
+}, 'slide');
+export const markCaptions = (e: Editor) => {
+  const all = captions(e);
+  if (all.length) e.mark(all.map((c) => c.id)); else e.say('還沒有字幕');
+};
 export function remove(e: Editor) {
+  if (e.marked.size) {
+    const count = e.marked.size;
+    e.edit((p) => ({ ...p, items: p.items.filter((i) => !e.marked.has(i.id)) }));
+    e.say(`刪掉了 ${count} 個`, { label: '復原', run: () => e.history.undo() });
+    return;
+  }
   const s = e.selection;
   if (!s) return;
+  if (s.type === 'sound') {
+    e.edit((p) => muteClip(p, s.id));
+    e.say('拿掉這段影片的聲音了，畫面還在', { label: '復原', run: () => e.history.undo() });
+    return;
+  }
   if (s.type === 'clip') e.edit((p) => removeClip(p, s.id));
   else if (s.type === 'item') e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== s.id) }));
   else if (s.type === 'transition') { e.edit((p) => updateClip(p, s.id, { transition: undefined })); e.select(undefined); }

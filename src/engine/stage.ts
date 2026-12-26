@@ -33,8 +33,10 @@ export class Stage {
       ...layersOf(scene).map(async (l) => pictures.set(l.key, await this.picture(p, l))),
       ...layersOf(scene).filter((l) => l.clip.cutout).map(async (l) => pictures.set(`${l.key}:matte`, await this.matte(p, l))),
       ...layersOf(scene).filter((l) => l.clip.cutout?.mode === 'image').map(async (l) => pictures.set(`${l.key}:back`, await this.back(p, l))),
-      ...scene.stickers.map(async (s) => stickers.set(s.key, await stickerAt(s.assetId, s.time, p, this.pool))),
-      ...scene.texts.map((t) => needFont(t.style.font)),
+      ...scene.above.map(async (x) => {
+        if (x.type === 'sticker') stickers.set(x.sticker.key, await stickerAt(x.sticker.assetId, x.sticker.time, p, this.pool));
+        if (x.type === 'text') await needFont(x.text.style.font);
+      }),
     ]);
     const faces = new Map<string, Face[]>();
     await Promise.all(layersOf(scene).map(async (l) => {
@@ -117,4 +119,4 @@ export class Stage {
   }
 }
 
-const layersOf = (s: Scene): Layer[] => [...(s.base ? [s.base.from, ...(s.base.to ? [s.base.to] : [])] : []), ...s.overlays];
+const layersOf = (s: Scene): Layer[] => [...(s.base ? [s.base.from, ...(s.base.to ? [s.base.to] : [])] : []), ...s.above.flatMap((x) => (x.type === 'overlay' ? [x.layer] : []))];

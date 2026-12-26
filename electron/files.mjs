@@ -1,5 +1,5 @@
 import { cp, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 
 const VISUAL = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', '3gp', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'heic'];
 const AUDIO = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'mp4', 'mov'];
@@ -18,6 +18,7 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
   const allowed = new Set();
   const handles = new Map();
   let nextHandle = 1;
+  let backups = exportDir;
 
   const inside = (id, name = '') => {
     const base = resolve(root, id);
@@ -81,7 +82,11 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
     'project:rename': (id, a, b) => rename(inside(id, a), inside(id, b)),
 
     async 'files:pick'(kind, multiple) {
-      const result = await dialog.showOpenDialog({ properties: ['openFile', ...(multiple ? ['multiSelections'] : [])], filters: [PICK[kind]] });
+      const result = await dialog.showOpenDialog({
+        // 從上次存備份的地方開始找。
+        ...(kind === 'bundle' && { defaultPath: backups, message: '選擇之前存的備份檔（.zip）' }),
+        properties: ['openFile', ...(multiple ? ['multiSelections'] : [])], filters: [PICK[kind]],
+      });
       return result.canceled ? [] : this['files:allow'](result.filePaths);
     },
     'files:allow': (paths) => paths.map((p) => { allowed.add(p); return { name: basename(p), location: p }; }),
@@ -121,6 +126,7 @@ export function createFiles({ root, exports: exportDir, dialog, shell }) {
       if (canceled) return undefined;
       const path = extname(filePath).toLowerCase() === `.${extension}` ? filePath : `${filePath}.${extension}`;
       if (allowed.has(path) && [...handles.values()].some((h) => h.path === path)) throw new Error('這個檔案正在使用中');
+      if (extension === 'zip') backups = dirname(path);
       // 先寫到旁邊的暫存檔，完成才換過去，中途取消不會弄壞原本的檔案。
       const temp = `${path}.part`;
       const file = await open(temp, 'w');

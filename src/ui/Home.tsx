@@ -1,12 +1,12 @@
-import { Archive, ArchiveRestore, Copy, Film, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, CircleCheck, Copy, Film, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { saveProject } from '../core/autosave';
 import { exportBundle, importBundle } from '../core/bundle';
 import { type Project, newProject } from '../core/model';
 import { ProjectFileError, parseProject } from '../core/project_file';
 import { totalDuration } from '../core/timeline';
-import type { Platform } from '../platform/platform';
-import { Dialog, clock } from './controls';
+import type { Platform, SavedFile } from '../platform/platform';
+import { Dialog, Rename, clock } from './controls';
 import { SettingsDialog } from './SettingsDialog';
 
 interface Entry { id: string; project?: Project; problem?: string; cover?: string }
@@ -30,7 +30,7 @@ export function Home({ platform, onOpen, error, onError }: {
   const [renaming, setRenaming] = useState<Entry>();
   const [removing, setRemoving] = useState<Entry>();
   const [working, setWorking] = useState<{ title: string; ratio: number }>();
-  const [note, setNote] = useState<string>();
+  const [backedUp, setBackedUp] = useState<{ name: string; saved: SavedFile }>();
   const busy = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -46,7 +46,6 @@ export function Home({ platform, onOpen, error, onError }: {
     if (busy.current) return;
     busy.current = true;
     onError(undefined);
-    setNote(undefined);
     platform.awake(true);
     try { await job(); } catch (e) { onError((e as Error).message); } finally { platform.awake(false); busy.current = false; }
   };
@@ -62,14 +61,16 @@ export function Home({ platform, onOpen, error, onError }: {
   const backup = (e: Entry) => run(async () => {
     const target = await platform.saveBundle(`${e.project!.name}.zip`);
     if (!target) return;
-    try { await exportBundle(e.project!, (l) => platform.open(e.id, l), target.writer, (ratio) => setWorking({ title: '正在打包', ratio })); } finally { setWorking(undefined); }
-    setNote(`備份存好了：${target.saved.label}`);
+    setWorking({ title: `正在備份「${e.project!.name}」`, ratio: 0 });
+    try { await exportBundle(e.project!, (l) => platform.open(e.id, l), target.writer, (ratio) => setWorking((w) => w && { ...w, ratio })); } finally { setWorking(undefined); }
+    setBackedUp({ name: e.project!.name, saved: target.saved });
   });
   const restore = () => run(async () => {
     const [file] = await platform.pick('bundle', false);
     if (!file) return;
     const source = await platform.open('', file.location);
-    try { await importBundle(source, platform, (ratio) => setWorking({ title: '正在匯入', ratio })); } finally { source.close?.(); setWorking(undefined); }
+    setWorking({ title: '正在匯入備份', ratio: 0 });
+    try { await importBundle(source, platform, (ratio) => setWorking((w) => w && { ...w, ratio })); } finally { source.close?.(); setWorking(undefined); }
     await refresh();
   });
   const duplicate = (e: Entry) => run(async () => {
@@ -81,9 +82,16 @@ export function Home({ platform, onOpen, error, onError }: {
 
   return (
     <main className="home" onClick={() => setMenu(undefined)}>
-      <header className="home-top drag"><div><p>羽瑜影音</p><h1>我的影片</h1></div><span className="row"><button className="icon" aria-label="匯入備份" title="匯入備份" onClick={restore}><ArchiveRestore size={23} /></button><button className="icon" aria-label="設定" onClick={() => setSettings(true)}><Settings size={23} /></button></span></header>
-      {working && <Dialog title={working.title} onClose={() => {}}><div className="progress" role="progressbar" aria-valuenow={Math.round(working.ratio * 100)}><i style={{ width: `${working.ratio * 100}%` }} /></div></Dialog>}
-      {note && <p className="notice good" role="status">{note}</p>}
+      <header className="home-top drag"><div><p>羽瑜影音</p><h1>我的影片</h1></div><span className="row"><button className="icon" aria-label="匯入備份" data-tip="匯入備份：把備份檔加回我的影片" onClick={restore}><ArchiveRestore size={23} /></button><button className="icon" aria-label="設定" data-tip="設定：語音模型和 AI 校對金鑰" onClick={() => setSettings(true)}><Settings size={23} /></button></span></header>
+      {working && <Dialog title={working.title} onClose={() => {}}><div className="progress" role="progressbar" aria-valuenow={Math.round(working.ratio * 100)}><i style={{ width: `${working.ratio * 100}%` }} /></div><p className="note big"><b>{Math.round(working.ratio * 100)}%</b>　做完之前請不要關掉</p></Dialog>}
+      {backedUp && (
+        <Dialog title="備份完成" onClose={() => setBackedUp(undefined)}>
+          <p className="finished"><CircleCheck size={44} strokeWidth={1.6} /></p>
+          <p>「{backedUp.name}」和用到的素材都存好了。要還原時，按右上角的「匯入備份」選這個檔案。</p>
+          <p className="note path">{backedUp.saved.label}</p>
+          <div className="row end">{backedUp.saved.reveal && <button className="button" onClick={backedUp.saved.reveal}>打開位置</button>}<button className="button primary" onClick={() => setBackedUp(undefined)}>完成</button></div>
+        </Dialog>
+      )}
       {settings && <SettingsDialog platform={platform} onClose={() => setSettings(false)} />}
       {error && <p className="notice" role="alert">{error}</p>}
       <div className="grid">
@@ -96,7 +104,7 @@ export function Home({ platform, onOpen, error, onError }: {
             </button>
             <div className="card-foot">
               <div><h2>{e.project?.name ?? e.id}</h2><p>{e.problem ?? (e.project ? when(e.project.modifiedAt) : '開啟時會試著修復')}</p></div>
-              <button className="icon" aria-label="更多" onClick={(x) => { x.stopPropagation(); setMenu(menu === e.id ? undefined : e.id); }}><MoreHorizontal size={20} /></button>
+              <button className="icon" aria-label="更多" data-tip="改名、複製、備份、刪除" onClick={(x) => { x.stopPropagation(); setMenu(menu === e.id ? undefined : e.id); }}><MoreHorizontal size={20} /></button>
               {menu === e.id && (
                 <div className="menu" role="menu">
                   {e.project && <button onClick={() => setRenaming(e)}><Pencil size={17} />改名</button>}
@@ -125,17 +133,5 @@ export function Home({ platform, onOpen, error, onError }: {
         </Dialog>
       )}
     </main>
-  );
-}
-
-function Rename({ name, onClose, onSave }: { name: string; onClose(): void; onSave(name: string): void }) {
-  const [value, setValue] = useState(name);
-  return (
-    <Dialog title="改名" onClose={onClose}>
-      <form onSubmit={(e) => { e.preventDefault(); if (value.trim()) onSave(value.trim()); }}>
-        <input className="field" autoFocus value={value} maxLength={60} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} />
-        <div className="row end"><button type="button" className="button" onClick={onClose}>取消</button><button className="button primary" disabled={!value.trim()}>完成</button></div>
-      </form>
-    </Dialog>
   );
 }

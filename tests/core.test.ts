@@ -26,7 +26,7 @@ describe('專案檔', () => {
     expect(parseProject(serializeProject(p))).toEqual(p);
   });
   it('舊版本逐步升級', () => {
-    const text = serializeProject({ ...project(['a', 1]), name: '舊' });
+    const text = JSON.stringify({ ...project(['a', 1]), version: 1, name: '舊' });
     const steps = { 1: (r: any) => ({ ...r, name: r.name + '1' }), 2: (r: any) => ({ ...r, name: r.name + '2' }) };
     expect(parseProject(text, steps, 3)).toMatchObject({ version: 3, name: '舊12' });
   });

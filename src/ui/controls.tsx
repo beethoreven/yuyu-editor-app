@@ -1,5 +1,5 @@
-import { Check, RotateCcw } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useEffect, useRef } from 'react';
+import { Ban, Check, RotateCcw } from 'lucide-react';
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { type Micros, SECOND } from '../core/model';
 
 export const clock = (t: Micros, tenths = false): string => {
@@ -55,12 +55,26 @@ export function Toggle({ label, value, onChange }: { label: string; value: boole
   return <button type="button" role="switch" aria-checked={value} className="toggle" onClick={() => onChange(!value)}><span>{label}</span><i>{value && <Check size={13} strokeWidth={3.5} />}</i></button>;
 }
 
-const COLORS = ['#ffffff', '#17151a', '#ffb185', '#f7d774', '#8fd6b4', '#8cc7f0', '#b9a3f5', '#f59bb4', '#e5484d'];
-export function Colors({ value, onChange, label }: { value: string | undefined; onChange(v: string): void; label: string }) {
+const COLORS = { '#ffffff': '白色', '#17151a': '黑色', '#ffb185': '蜜桃色', '#f7d774': '黃色', '#8fd6b4': '綠色', '#8cc7f0': '藍色', '#b9a3f5': '紫色', '#f59bb4': '粉紅色', '#e5484d': '紅色' };
+/** none 有給的話，最前面多一個「不要這個顏色」的選項。 */
+export function Colors({ value, onChange, label, none }: { value: string | undefined; onChange(v: string): void; label: string; none?: { name: string; run(): void } }) {
   return (
     <div className="colors" role="group" aria-label={label}>
-      {COLORS.map((c) => <button key={c} type="button" className={c === value ? 'on' : ''} style={{ background: c }} aria-label={c} onClick={() => onChange(c)} />)}
-      <label className="any-color" aria-label="其他顏色"><input type="color" value={value ?? '#ffffff'} onChange={(e) => onChange(e.target.value)} /></label>
+      {none && <button type="button" className={value ? 'none' : 'none on'} aria-label={none.name} onClick={none.run}><Ban size={20} /></button>}
+      {Object.entries(COLORS).map(([c, name]) => <button key={c} type="button" className={c === value ? 'on' : ''} style={{ background: c }} aria-label={name} onClick={() => onChange(c)} />)}
+      <label className="any-color" aria-label="其他顏色" data-tip="其他顏色"><input type="color" value={value ?? '#ffffff'} onChange={(e) => onChange(e.target.value)} /></label>
     </div>
+  );
+}
+
+export function Rename({ name, onClose, onSave }: { name: string; onClose(): void; onSave(name: string): void }) {
+  const [value, setValue] = useState(name);
+  return (
+    <Dialog title="改名" onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); if (value.trim()) onSave(value.trim()); }}>
+        <input className="field" autoFocus value={value} maxLength={60} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} />
+        <div className="row end"><button type="button" className="button" onClick={onClose}>取消</button><button className="button primary" disabled={!value.trim()}>完成</button></div>
+      </form>
+    </Dialog>
   );
 }

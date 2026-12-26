@@ -4,7 +4,7 @@ import type { Beauty } from './face';
 export type Micros = number;
 export const SECOND = 1_000_000;
 export const FORMAT = 'yuyu-editor';
-export const VERSION = 1;
+export const VERSION = 2;
 
 export type Ratio = 'original' | '1:1' | '4:5' | '4:3' | '3:4' | '16:9' | '9:16';
 
@@ -74,9 +74,13 @@ export interface Clip extends Sound {
   beauty?: Beauty;
   /** 接到下一個片段的轉場。兩段會重疊這麼長的時間。 */
   transition?: Motion;
+  /** 套用主題之前的濾鏡和轉場，恢復原本的樣子時用。 */
+  before?: { filter?: Clip['filter']; transition?: Motion };
 }
 
 interface Placed { id: string; start: Micros; duration: Micros }
+/** track 是放在哪一條軌道；剛加進來還沒有，由 arrange 安排。聲音沒有上下層，不用軌道。 */
+interface OnTrack extends Placed { track?: string }
 
 export interface TextStyle {
   font: string; size: number; color: string;
@@ -89,15 +93,21 @@ export interface TextStyle {
 }
 interface Visual { transform: Transform; keyframes: Keyframe[]; animateIn?: Motion; animateOut?: Motion; animateLoop?: Motion }
 
-export interface TextItem extends Placed, Visual { type: 'text'; text: string; style: TextStyle }
+export interface TextItem extends OnTrack, Visual { type: 'text'; text: string; style: TextStyle }
 /** AI 對一句字幕的建議。from 是當時的文字，之後自己改過就不再適用。 */
 export interface Advice { from: string; options: string[]; reason: string }
-/** 沒有自己的 style 就用整份字幕共用的樣式。original 是採用建議前的文字；declined 是看過但沒採用的改法，不再重複建議。 */
-export interface CaptionItem extends Placed { type: 'caption'; text: string; original?: string; advice?: Advice; declined?: string[]; style?: TextStyle }
-export interface StickerItem extends Placed, Visual { type: 'sticker'; assetId: string }
-export interface EffectItem extends Placed { type: 'effect'; effectId: string; strength: number }
-export interface OverlayItem extends Placed { type: 'overlay'; clip: Clip; blend: string }
+/** 沒有自己的 style 就用整組字幕共用的樣式。original 是採用建議前的文字；declined 是看過但沒採用的改法，不再重複建議。 */
+export interface CaptionItem extends OnTrack { type: 'caption'; text: string; original?: string; advice?: Advice; declined?: string[]; style?: TextStyle }
+export interface StickerItem extends OnTrack, Visual { type: 'sticker'; assetId: string }
+export interface EffectItem extends OnTrack { type: 'effect'; effectId: string; strength: number }
+export interface OverlayItem extends OnTrack { type: 'overlay'; clip: Clip; blend: string }
 export interface AudioItem extends Placed { type: 'music' | 'voice'; clip: Clip }
+/** 坐標是從哪一點量的：九宮格的其中一點。 */
+export type Anchor = 'topleft' | 'top' | 'topright' | 'left' | 'center' | 'right' | 'bottomleft' | 'bottom' | 'bottomright';
+export type TrackKind = 'effect' | 'overlay' | 'sticker' | 'text' | 'caption';
+/** 一組字幕就是一條軌道，共用樣式和位置。每句長短不同，position 是 anchor 那一點的位置，換句子才不會跑掉。 */
+export interface CaptionTrack { id: string; kind: 'caption'; name: string; style: TextStyle; position: { x: number; y: number }; anchor: Anchor; hidden?: boolean; /** 套用主題之前的樣式。 */ before?: TextStyle }
+export type Track = { id: string; kind: Exclude<TrackKind, 'caption'> } | CaptionTrack;
 export type Item = TextItem | CaptionItem | StickerItem | EffectItem | OverlayItem | AudioItem;
 
 export interface Project {
@@ -113,13 +123,18 @@ export interface Project {
   /** 主軌：片段一個接一個，位置由順序決定，不會有空隙。 */
   clips: Clip[];
   items: Item[];
-  captionStyle: TextStyle;
-  captionPosition: { x: number; y: number };
+  /** 看得到的東西一條一條疊在影片上，後面的蓋住前面的。 */
+  tracks: Track[];
+  /** 最近套用的主題。 */
+  theme?: string;
   /** 使用者自己匯入的字型和濾鏡，檔案放在專案資料夾。 */
   fonts?: { family: string; name: string; location: string }[];
   luts?: { id: string; name: string; location: string }[];
   cover?: { type: 'frame'; time: Micros } | { type: 'image'; mediaId: string };
 }
+
+/** 字幕預設的下緣中間：橫式在第 990、直式在第 1760 個像素，都是整數。 */
+export const captionSpot = (): Pick<CaptionTrack, 'position' | 'anchor'> => ({ position: { x: 0.5, y: 11 / 12 }, anchor: 'bottom' });
 
 export const newId = (): string => crypto.randomUUID();
 
@@ -135,7 +150,7 @@ export function newProject(name: string, now = new Date()): Project {
     format: FORMAT, version: VERSION, id: newId(), name, createdAt: stamp, modifiedAt: stamp,
     canvas: { ratio: 'original', background: { type: 'color', color: '#000000' } },
     originalSound: true, media: {}, clips: [], items: [],
-    captionStyle: defaultTextStyle(), captionPosition: { x: 0.5, y: 0.85 },
+    tracks: [{ id: newId(), kind: 'caption', name: '字幕 1', style: defaultTextStyle(), ...captionSpot() }],
   };
 }
 

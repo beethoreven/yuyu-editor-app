@@ -2,7 +2,7 @@ import transitions from 'gl-transitions/gl-transitions.json';
 import type { Transition } from 'gl-transitions';
 import { type Face, MAX_FACES, warps } from '../core/face';
 import type { Adjust, Cutout, Project, Transform } from '../core/model';
-import type { Layer, Scene } from '../core/scene';
+import { type EffectLayer, type Layer, type Scene, placedText } from '../core/scene';
 import type { Picture } from './frames';
 import { EFFECTS, FILTERS, LUT_SIZE, bakeLut } from './looks';
 import { STICKER_SIZE, type StickerFrame } from './stickers';
@@ -230,21 +230,21 @@ export class Renderer {
         main = mixed;
       }
     }
-    for (const effect of scene.effects) {
-      const out = this.target(main === this.target(0) ? 1 : 0);
-      this.effect(effect, main, out);
-      main = out;
-    }
-    for (const layer of scene.overlays) this.layer(layer, pictures.get(layer.key), main, 0.4, false, extraOf(layer, pictures));
-    for (const s of scene.stickers) {
-      const frame = stickers.get(s.key);
-      if (!frame) continue;
-      const k = (STICKER_SIZE * Math.min(this.canvas.width, this.canvas.height)) / Math.max(frame.image.width, frame.image.height);
-      this.quad(s.key, frame.image, frame.stamp, frame.image.width * k, frame.image.height * k, s.transform, main);
-    }
-    for (const text of scene.texts) {
-      const picture = drawText(text, this.canvas.width, this.canvas.height);
-      if (picture) this.quad(text.key, picture.canvas, picture.stamp, picture.canvas.width, picture.canvas.height, text.transform, main);
+    for (const item of scene.above) {
+      if (item.type === 'effect') {
+        const out = this.target(main === this.target(0) ? 1 : 0);
+        this.effect(item.effect, main, out);
+        main = out;
+      } else if (item.type === 'overlay') this.layer(item.layer, pictures.get(item.layer.key), main, 0.4, false, extraOf(item.layer, pictures));
+      else if (item.type === 'sticker') {
+        const frame = stickers.get(item.sticker.key);
+        if (!frame) continue;
+        const k = (STICKER_SIZE * Math.min(this.canvas.width, this.canvas.height)) / Math.max(frame.image.width, frame.image.height);
+        this.quad(item.sticker.key, frame.image, frame.stamp, frame.image.width * k, frame.image.height * k, item.sticker.transform, main);
+      } else {
+        const picture = drawText(item.text, this.canvas.width, this.canvas.height);
+        if (picture) this.quad(item.text.key, picture.canvas, picture.stamp, picture.canvas.width, picture.canvas.height, placedText(item.text, picture.canvas, this.canvas), main);
+      }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -401,7 +401,7 @@ export class Renderer {
     }
   }
 
-  private effect(e: Scene['effects'][number], from: Target, out: Target): void {
+  private effect(e: EffectLayer, from: Target, out: Target): void {
     const { gl } = this;
     const spec = EFFECTS[e.id];
     const p = spec

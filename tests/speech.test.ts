@@ -16,9 +16,28 @@ describe('斷句', () => {
     const t = say('追海鷗等一下', 0, 400);
     expect(texts(t, [{ start: 1_010_000, end: 1_390_000 }])).toEqual(['追海鷗', '等一下']);
   });
-  it('每句不超過 16 個字，時間不重疊', () => {
+  it('沒有標點也依停頓切，字的時間差一點沒關係，也不會切在詞的中間', () => {
+    // 「大家好」後面停 0.3 秒、「做麵包」後面停 0.4 秒，字的時間都偏晚一點。
+    const t: Token[] = [...say('大家好', 150), ...say('今天教大家零基礎做麵包', 1150), ...say('先把麵粉過篩', 3750)];
+    const cues = toCues(t, [{ start: 700_000, end: 1_000_000 }, { start: 3_200_000, end: 3_600_000 }]);
+    expect(cues.map((c) => c.text)).toEqual(['大家好', '今天教大家零基礎做麵包', '先把麵粉過篩']);
+    // 下一句從停頓結束的地方開始，短停頓接著顯示不閃。
+    expect(cues.map((c) => [c.start, c.end])).toEqual([[150_000, 1_000_000], [1_000_000, 3_600_000], [3_600_000, expect.any(Number)]]);
+    const long = texts(say('我們明天早上要一起去市場買很多新鮮的蔬菜水果回來做晚餐', 0, 180));
+    expect(long.length).toBeGreaterThan(1);
+    for (const word of ['市場', '新鮮', '蔬菜', '水果', '晚餐']) expect(long.some((l) => l.includes(word))).toBe(true);
+  });
+  it('模型自己的分段優先，不在數字後面切', () => {
+    // 停頓落在「用」附近，但模型的分段在「放」前面。
+    const t: Token[] = [...say('這裡一共有', 0), { text: '8000', start: 1000, end: 1200 }, ...say('萬個人每天都在用', 1200), ...say('放照片', 3150).map((x, i) => ({ ...x, ...(!i && { first: true }) }))];
+    expect(toCues(t, [{ start: 2_550_000, end: 2_850_000 }]).map((c) => c.text)).toEqual(['這裡一共有8000萬個人每天都在用', '放照片']);
+  });
+  it('短的列舉留在同一句', () => {
+    expect(texts(say('那鍋子、盤子、碗筷、杯子。都要洗', 0))).toEqual(['那鍋子、盤子、碗筷、杯子', '都要洗']);
+  });
+  it('每句不超過 18 個字，時間不重疊', () => {
     const cues = toCues(say('這是一段完全沒有停頓也沒有標點符號的很長很長的一句話用來測試長度上限', 0), []);
-    expect(cues.every((c) => [...c.text].length <= 16)).toBe(true);
+    expect(cues.every((c) => [...c.text].length <= 18)).toBe(true);
     expect(cues.map((c) => c.text).join('')).toBe('這是一段完全沒有停頓也沒有標點符號的很長很長的一句話用來測試長度上限');
     cues.slice(1).forEach((c, i) => expect(c.start).toBeGreaterThanOrEqual(cues[i].end));
   });

@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from 'react';
 import { SECOND } from '../core/model';
 import { totalDuration } from '../core/timeline';
 import * as act from './actions';
+import { canPaste, copy, cutOut, paste } from './clipboard';
 import { clock } from './controls';
 import { ExportDialog } from './ExportDialog';
 import { Panel } from './panels';
+import { placingOf } from './placing';
 import { Preview } from './Preview';
 import { SettingsDialog } from './SettingsDialog';
-import { RecognizeDialog, SilenceDialog } from './SpeechDialogs';
+import { CaptionTargetDialog, RecognizeDialog, SilenceDialog } from './SpeechDialogs';
 import { type Editor, EditorContext, useEditor, usePlaying, useTime } from './store';
 import { Timeline } from './Timeline';
 import { Toolbar } from './Toolbar';
@@ -35,7 +37,7 @@ function Screen({ onClose }: { onClose(): void }) {
       className={`editor${full ? ' full' : ''}${e.panel ? ' with-panel' : ''}${over ? ' drop' : ''}`}
       onDragOver={(x) => { if (e.platform.dropped && x.dataTransfer.types.includes('Files')) { x.preventDefault(); setOver(true); } }}
       onDragLeave={(x) => { if (!x.currentTarget.contains(x.relatedTarget as Node)) setOver(false); }}
-      onDrop={(x) => { x.preventDefault(); setOver(false); void e.platform.dropped?.([...x.dataTransfer.files]).then((f) => act.addClips(e, f)); }}
+      onDrop={(x) => { x.preventDefault(); setOver(false); void e.platform.dropped?.([...x.dataTransfer.files]).then((f) => act.dropFiles(e, f)); }}
     >
       <header className="top drag">
         <button className="icon" aria-label="回到我的影片" onClick={() => void leave()}><ChevronLeft size={24} /></button>
@@ -55,6 +57,7 @@ function Screen({ onClose }: { onClose(): void }) {
       {e.dialog === 'export' && <ExportDialog onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'recognize' && <RecognizeDialog onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'settings' && <SettingsDialog platform={e.platform} onClose={() => e.openDialog(undefined)} />}
+      {e.dialog === 'captionTarget' && <CaptionTargetDialog onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'silence' && <SilenceDialog onClose={() => e.openDialog(undefined)} />}
     </div>
   );
@@ -88,15 +91,24 @@ function useShortcuts(e: Editor, full: boolean, leaveFull: () => void) {
       const command = k.metaKey || k.ctrlKey;
       const frame = SECOND / 30;
       const jump = (t: number) => { e.player?.pause(); e.player?.seek((e.player?.time ?? 0) + t); };
+      const at = e.panel === 'position' ? placingOf(e, e.player?.time ?? 0) : undefined;
+      const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k.key];
+      if (at && by && !command) {
+        k.preventDefault();
+        const step = k.shiftKey ? 10 : 1;
+        at.set({ x: at.x + by[0] * step, y: at.y + by[1] * step });
+        e.settle();
+        return;
+      }
       const actions: Record<string, () => void> = command
-        ? { z: () => (k.shiftKey ? e.history.redo() : e.history.undo()), d: () => act.duplicate(e) }
+        ? { z: () => (k.shiftKey ? e.history.redo() : e.history.undo()), d: () => act.duplicate(e), c: () => void copy(e), x: () => cutOut(e), ...(canPaste() && { v: () => void paste(e) }), a: () => act.markCaptions(e) }
         : {
           ' ': () => (e.player?.isPlaying ? e.player.pause() : void e.player?.play()),
           s: () => act.split(e), q: () => act.trimLeft(e), w: () => act.trimRight(e),
           backspace: () => act.remove(e), delete: () => act.remove(e),
           arrowleft: () => jump(k.shiftKey ? -SECOND : -frame), arrowright: () => jump(k.shiftKey ? SECOND : frame),
           home: () => e.player?.seek(0), end: () => e.player?.seek(totalDuration(e.project)),
-          escape: () => (full ? leaveFull() : e.panel ? e.show(undefined) : e.select(undefined)),
+          escape: () => (full ? leaveFull() : e.marked.size ? e.mark([]) : e.panel ? e.show(undefined) : e.select(undefined)),
         };
       const action = actions[k.key.toLowerCase()];
       if (action) { k.preventDefault(); action(); }

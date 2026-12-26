@@ -1,10 +1,11 @@
 import {
-  Brush, Crosshair, Diamond, ImageUp, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
-  ArrowLeftToLine, ArrowRightToLine, Captions, CopyPlus, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Music2, Palette, PauseCircle, Ratio,
-  Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2,
+  AudioLines, Brush, Crosshair, Diamond, ImageUp, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
+  ArrowLeftToLine, ArrowRightToLine, Captions, ClipboardPaste, Copy, FlipHorizontal2, Gauge, ImagePlus, Layers, type LucideIcon, MoreHorizontal, Move, Music2, Palette, PauseCircle, Ratio,
+  Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2, X,
 } from 'lucide-react';
 import { defaultTransform } from '../core/model';
 import * as act from './actions';
+import { canPaste, copy as copyOut, paste as pasteIn } from './clipboard';
 import { type Editor, type PanelName, useEditor } from './store';
 
 export interface Tool { name: string; icon: LucideIcon; run(e: Editor): void; panel?: PanelName; primary?: boolean; danger?: boolean }
@@ -26,10 +27,13 @@ const EVERYTHING: Tool[] = [
   { name: '封面', icon: Image, ...open('cover') },
 ];
 const split: Tool = { name: '分割', icon: Scissors, run: act.split, primary: true };
-const copy: Tool = { name: '複製', icon: CopyPlus, run: act.duplicate };
+const copy: Tool = { name: '複製', icon: Copy, run: (e) => void copyOut(e), primary: true };
+const paste: Tool = { name: '貼上', icon: ClipboardPaste, run: (e) => void pasteIn(e), primary: true };
+const position: Tool = { name: '位置', icon: Move, ...open('position'), primary: true };
 const remove: Tool = { name: '刪除', icon: Trash2, run: act.remove, primary: true, danger: true };
 const speed: Tool = { name: '速度', icon: Gauge, ...open('speed') };
 const volume: Tool = { name: '音量', icon: Volume2, ...open('volume') };
+const listen: Tool = { name: '聽寫字幕', icon: AudioLines, run: (e) => e.openDialog('recognize'), primary: true };
 const LOOK: Tool[] = [
   { name: '濾鏡', icon: Palette, ...open('filter'), primary: true },
   { name: '調色', icon: SlidersHorizontal, ...open('adjust') },
@@ -45,10 +49,24 @@ const SHAPE: Tool[] = [
   { name: '還原位置', icon: Undo, run: (e) => e.editClip({ transform: defaultTransform(), keyframes: [] }) },
 ];
 
+/** 複製過東西之後，不管有沒有選東西都能貼上。 */
 export function toolsFor(e: Editor): Tool[] {
+  const tools = pick(e);
+  if (!canPaste()) return tools;
+  const at = tools.findIndex((t) => t.name === '複製');
+  return at < 0 ? [paste, ...tools] : tools.toSpliced(at + 1, 0, { ...paste, primary: tools[at].primary });
+}
+function pick(e: Editor): Tool[] {
+  if (e.marked.size) return [
+    { name: '取消選取', icon: X, run: (x) => x.mark([]), primary: true },
+    ...(e.project.items.every((i) => !e.marked.has(i.id) || i.type === 'caption') ? [{ name: '字幕樣式', icon: Palette, ...open('captionStyle'), primary: true }] : []),
+    copy,
+    { ...remove, name: `刪除 ${e.marked.size} 個` },
+  ];
   const s = e.selection;
   if (!s) return EVERYTHING;
   if (s.type === 'transition') return [{ name: '轉場', icon: Sparkles, ...open('transition'), primary: true }, remove];
+  if (s.type === 'sound') return [{ ...volume, primary: true }, listen, split, copy, { ...remove, name: '拿掉聲音' }];
   const media = e.clip && e.project.media[e.clip.mediaId];
   if (s.type === 'clip') {
     const video = media?.kind === 'video' && e.clip?.freezeAt === undefined;
@@ -59,16 +77,16 @@ export function toolsFor(e: Editor): Tool[] {
       captions,
       ...LOOK, beauty, cut, { name: '跟著人', icon: PersonStanding, run: (x: Editor) => void act.keepInFrame(x) }, ...(video ? [{ name: '修復畫質', icon: ImageUp, ...open('enhance') }, speed] : []), ...(video && media.hasAudio ? [volume] : []),
       ...(video ? [{ name: '倒放', icon: Rewind, run: (x: Editor) => x.editClip({ reverse: !x.clip!.reverse }) }, { name: '定格', icon: PauseCircle, run: act.freeze }] : []),
-      ...SHAPE, keys, copy, remove,
+      ...SHAPE, keys, { ...copy, primary: false }, remove,
     ];
   }
   switch (e.item?.type) {
-    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, { ...LOOK[2], primary: true }, split, track, { ...keys, primary: true }, { ...copy, primary: true }, remove];
-    case 'sticker': return [{ ...LOOK[2], primary: true }, track, { ...keys, primary: true }, split, { ...copy, primary: true }, remove];
-    case 'caption': return [{ name: '字幕清單', icon: Captions, panel: 'captions', run: (x) => (x.panel === 'captions' ? x.show(undefined) : x.showCaptions('edit')), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, split, remove];
-    case 'effect': return [{ name: '特效', icon: Sparkles, ...open('effects'), primary: true }, split, { ...copy, primary: true }, remove];
-    case 'overlay': return [split, { name: '疊加', icon: Layers, ...open('layer'), primary: true }, ...LOOK, beauty, cut, track, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, keys, copy, remove];
-    case 'music': case 'voice': return [{ ...volume, primary: true }, split, { ...speed, primary: true }, { ...copy, primary: true }, remove];
+    case 'text': return [{ name: '編輯文字', icon: Type, ...open('text'), primary: true }, position, { ...LOOK[2] }, split, track, keys, copy, remove];
+    case 'sticker': return [position, { ...LOOK[2], primary: true }, track, keys, split, copy, remove];
+    case 'caption': return [{ name: '字幕清單', icon: Captions, panel: 'captions', run: (x) => (x.panel === 'captions' ? x.show(undefined) : x.showCaptions('edit')), primary: true }, { name: '樣式', icon: Palette, ...open('captionStyle'), primary: true }, position, { ...split, primary: false }, copy, remove];
+    case 'effect': return [{ name: '特效', icon: Sparkles, ...open('effects'), primary: true }, split, copy, remove];
+    case 'overlay': return [position, split, { name: '疊加', icon: Layers, ...open('layer') }, ...LOOK, beauty, cut, track, ...(media?.kind === 'video' ? [speed] : []), ...(media?.hasAudio ? [volume] : []), ...SHAPE, keys, copy, remove];
+    case 'music': case 'voice': return [{ ...volume, primary: true }, listen, split, speed, copy, remove];
     default: return [remove];
   }
 }
