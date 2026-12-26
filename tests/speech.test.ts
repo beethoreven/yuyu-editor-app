@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toTaiwan } from '../src/core/chinese';
-import { type ClaudeReply, type CorrectionRequest, correctionRequest, proofread, readAdvice } from '../src/core/correct';
+import { type ClaudeReply, type CorrectionRequest, correctionRequest, proofread, readAdvice, splitWords } from '../src/core/correct';
 import { SPEECH_RATE, type Token, findQuiet, silentRanges, toCues } from '../src/core/speech';
 
 const say = (text: string, start: number, each = 200): Token[] => [...text].map((c, i) => ({ text: c, start: start + i * each, end: start + (i + 1) * each }));
@@ -80,6 +80,10 @@ describe('AI 校對', () => {
     let n = 0;
     const out = await proofread(Array(130).fill('句'), '', 'claude-opus-5-6', async () => { if (n++) throw new Error('斷線'); return reply([{ id: 3, options: ['改'], reason: '' }]); });
     expect([[...out.advice.keys()], out.skipped, out.error?.message]).toEqual([[3], 70, '斷線']);
+  });
+  it('常用詞用逗號隔開，英文名字裡的空格不拆', () => {
+    expect(splitWords('小魚，阿嬤, Uncle Bob、七星潭，，')).toEqual(['小魚', '阿嬤', 'Uncle Bob', '七星潭']);
+    expect(splitWords(' ，')).toEqual([]);
   });
   it('Haiku 不帶替補參數', () => {
     expect(correctionRequest(['a'], { from: 0, to: 1 }, '', 'claude-haiku-5-5')).not.toHaveProperty('fallbacks');

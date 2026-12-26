@@ -318,7 +318,7 @@ function Proofread({ count }: { count: number }) {
   return (
     <>
       <p className="note">把 {count} 句字幕的文字送給 Claude 找出聽錯的字。只給建議，要不要改由你決定；影片和聲音不會送出去。</p>
-      <label className="line">常用的人名、地名<input className="field" value={words} placeholder="例如：小魚、阿嬤、七星潭" onChange={(x) => { setWords(x.target.value); saveSettings({ words: x.target.value }); }} /></label>
+      <label className="line">常用的人名、地名（用逗號隔開）<input className="field" value={words} placeholder="例如：小魚，阿嬤，七星潭" onChange={(x) => { setWords(x.target.value); saveSettings({ words: x.target.value }); }} /></label>
       <div className="row">
         <button className="button small primary" disabled={!!e.job} onClick={() => void act.proofreadCaptions(e, words)}><SpellCheck size={17} />開始校對</button>
         <button className="button small" onClick={() => e.showCaptions('edit')}>跳過，直接編修</button>

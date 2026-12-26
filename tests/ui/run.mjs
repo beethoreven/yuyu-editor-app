@@ -135,7 +135,7 @@ async function speech() {
   await click(step('AI 校對'));
   await click('document.querySelector(".panel input.field")');
   await js('document.activeElement.select()');
-  await win.webContents.insertText('小魚');
+  await win.webContents.insertText('小魚，七星潭');
   await sleep(200);
   await shot('22_AI校對');
   await press('開始校對');
