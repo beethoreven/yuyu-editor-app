@@ -61,9 +61,9 @@ describe('哪些檔案讀得到', () => {
     await project('二', { c: { location: c } });
     await mkdir(join(dir, 'p', '壞掉的'));
     await writeFile(join(dir, 'p', '壞掉的', 'project.json'), '{"for');
-    await make().prepare();
+    await make({ windows: false }).prepare();
     await project('三', { d: { location: d } });
-    const { actions, prepare } = make();
+    const { actions, prepare } = make({ windows: false });
     await prepare();
     for (const path of [a, b, c]) await actions['files:close']((await actions['files:open']('一', path)).handle);
     await expect(actions['files:open']('三', d)).rejects.toThrow('沒有被選取過');
@@ -71,7 +71,7 @@ describe('哪些檔案讀得到', () => {
   it('第一次建立清單時不收網路位置，Windows 完全不建立', async () => {
     const mine = await file('a.mp4');
     await project('一', { a: { location: mine }, b: { location: '\\\\server\\share\\b.mp4' }, c: { location: '//server/share/c.mp4' } });
-    await make().prepare();
+    await make({ windows: false }).prepare();
     expect((await remembered()).chosen).toEqual([mine]);
     await rm(join(dir, 'known.json'));
     await make({ windows: true }).prepare();

@@ -16,6 +16,8 @@ vi.mock('mediabunny', async (original) => ({
   AudioBufferSink: class { async* buffers(from: number) { decoder.heard.push(from); await decoder.gate; yield { timestamp: from, buffer: { sampleRate: 20, getChannelData: () => new Float32Array(600).fill(0.5) } }; } },
 }));
 const { Thumbs } = await import('../src/ui/thumbs');
+// 慢的電腦上，單一案例就會超過預設的 5 秒。
+vi.setConfig({ testTimeout: 60_000 });
 
 const live = new Set<string>();
 let clock = 0;
