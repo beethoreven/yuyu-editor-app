@@ -1,100 +1,176 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { createReadStream, readFileSync } from 'node:fs';
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { explain } from './disk.mjs';
+
+/** 模型的網址、大小和檢查碼。介面只給 id，不能指定要下載或執行什麼。 */
+const MODELS = JSON.parse(readFileSync(join(import.meta.dirname, '../src/shared/models.json'), 'utf8'));
+const cancelled = () => new Error('已取消');
 
 /** 語音模型的下載與辨識。聲音只寫到這台電腦的暫存檔，用完就刪。 */
-export function createSpeech({ models, temp, binary, report, fetchModel = fetch }) {
+export function createSpeech({ models, temp, binary, report, log = () => {}, fetchModel = fetch, list = MODELS }) {
+  /** 正在下載的模型：進度、怎麼取消、什麼時候結束。 */
   const downloads = new Map();
+  /** 從開始收聲音到辨識結束的每一次聽寫。 */
   const recordings = new Map();
-  let running;
-  const file = (id) => {
-    if (!/^[a-z0-9-]+$/.test(id)) throw new Error('模型名稱不對');
-    return join(models, `${id}.bin`);
+  /** 這次啟動後核對過內容的模型。 */
+  const verified = new Set();
+  let current;
+  const known = (id) => { const m = list.find((x) => x.id === id); if (!m) throw new Error('沒有這個模型'); return m; };
+  const file = (id) => join(models, `${known(id).id}.bin`);
+
+  const fetchInto = async ({ id, url, bytes, sha256 }, signal, onProgress) => {
+    const part = `${file(id)}.part`;
+    try {
+      await mkdir(models, { recursive: true });
+      const reply = await fetchModel(url, { signal });
+      if (!reply.ok) throw new Error(`下載失敗（${reply.status}）`);
+      const out = await open(part, 'w');
+      const hash = createHash('sha256');
+      let [done, shown] = [0, 0];
+      try {
+        for await (const chunk of reply.body) {
+          signal.throwIfAborted();
+          hash.update(chunk);
+          await out.write(chunk);
+          done += chunk.length;
+          if (done > bytes) break;
+          if (Date.now() - shown > 200) { shown = Date.now(); onProgress(done / bytes); }
+        }
+      } finally { await out.close(); }
+      if (done < bytes) throw new Error('下載的檔案不完整，請再試一次');
+      // 整個下載完了內容卻不同，是來源換了檔案，再試幾次都一樣。
+      if (done > bytes || hash.digest('hex') !== sha256) throw new Error('下載的模型和這一版 App 需要的不同，請更新 App');
+      signal.throwIfAborted();
+      await rename(part, file(id));
+      verified.add(id);
+    } catch (e) {
+      await rm(part, { force: true }).catch((x) => log(`清不掉沒下載完的模型：${explain(x)}`));
+      if (signal.aborted) throw cancelled();
+      throw e instanceof TypeError ? new Error('連不上網路，請檢查網路後再試') : e;
+    }
+  };
+  /** 模型是交給沙箱外的程式讀的，每次啟動後第一次用之前先核對內容，確定沒有被換掉或壞掉。 */
+  const verify = async ({ id, sha256 }, signal) => {
+    if (verified.has(id)) return;
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file(id), { highWaterMark: 4 << 20, signal })) hash.update(chunk);
+    if (hash.digest('hex') !== sha256) { await rm(file(id), { force: true }); throw new Error('語音模型的檔案壞掉了，已經移除，請重新下載'); }
+    verified.add(id);
+  };
+  const listen = (program, args, signal) => new Promise((resolve, reject) => {
+    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const stop = () => child.kill();
+    signal.addEventListener('abort', stop, { once: true });
+    const out = [];
+    let [line, reason] = ['', ''];
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.setEncoding('utf8').on('data', (d) => {
+      const lines = (line + d).split('\n');
+      line = lines.pop();
+      for (const l of lines.map((x) => x.trim())) if (/^\d+$/.test(l)) report('speech', Number(l) / 100); else if (l.startsWith('error ')) reason = l;
+    });
+    child.on('error', (e) => { log(`語音辨識程式無法啟動：${explain(e)}`); reject(new Error('語音辨識程式無法啟動')); });
+    child.on('close', (code, killed) => {
+      signal.removeEventListener('abort', stop);
+      if (signal.aborted) { reject(cancelled()); return; }
+      const failed = () => reject(new Error('語音辨識失敗，可以換一個模型再試'));
+      if (code || killed) { log(`語音辨識程式沒有正常結束：${killed ?? code} ${reason || line.trim().slice(0, 200)}`); failed(); return; }
+      try { resolve(JSON.parse(Buffer.concat(out).toString('utf8'))); } catch { log('語音辨識程式的結果讀不出來'); failed(); }
+    });
+  });
+  const discard = async (id) => {
+    const entry = recordings.get(id);
+    recordings.delete(id);
+    await entry?.handle.close().catch(() => {});
+    if (entry) await rm(entry.path, { force: true });
   };
 
-  return {
-    async 'speech:installed'(list) {
+  const actions = {
+    async 'speech:installed'() {
       const found = [];
-      // 下載到一半就關掉 App 會留下不完整的檔案。
-      for (const { id } of list) if (!downloads.has(id)) await rm(`${file(id)}.part`, { force: true });
-      for (const { id, bytes } of list) if ((await stat(file(id)).catch(() => undefined))?.size === bytes) found.push(id);
+      for (const { id, bytes } of list) {
+        // 下載到一半就關掉 App 會留下不完整的檔案。刪不掉也不影響查詢。
+        if (!downloads.has(id)) await rm(`${file(id)}.part`, { force: true }).catch((e) => log(`清不掉沒下載完的模型：${explain(e)}`));
+        if ((await stat(file(id)).catch(() => undefined))?.size === bytes) found.push(id);
+      }
       return found;
     },
-    async 'speech:download'({ id, url, bytes, sha256 }) {
-      if (new URL(url).origin !== 'https://huggingface.co') throw new Error('不允許的下載位置');
-      if (downloads.has(id)) throw new Error('已經在下載了');
+    'speech:downloading': () => Object.fromEntries([...downloads].map(([id, d]) => [id, d.ratio])),
+    /** 已經在下載的話，接著等同一次的結果。 */
+    async 'speech:download'(id) {
+      const model = known(id);
+      const going = downloads.get(id);
+      if (going && !going.control.signal.aborted) return going.done;
+      // 剛取消的那次還在收尾，兩次會寫進同一個檔案。
+      await going?.done.catch(() => {});
+      if (downloads.has(id)) return downloads.get(id).done;
       const control = new AbortController();
-      downloads.set(id, control);
-      const part = `${file(id)}.part`;
-      try {
-        await mkdir(models, { recursive: true });
-        const reply = await fetchModel(url, { signal: control.signal });
-        if (!reply.ok) throw new Error(`下載失敗（${reply.status}）`);
-        const out = await open(part, 'w');
-        const hash = createHash('sha256');
-        let [done, shown] = [0, 0];
-        try {
-          for await (const chunk of reply.body) {
-            hash.update(chunk);
-            await out.write(chunk);
-            done += chunk.length;
-            if (done > bytes) break;
-            if (Date.now() - shown > 200) { shown = Date.now(); report(`download:${id}`, done / bytes); }
-          }
-        } finally { await out.close(); }
-        if (done !== bytes || hash.digest('hex') !== sha256) throw new Error('下載的檔案不完整，請再試一次');
-        await rename(part, file(id));
-      } catch (e) {
-        await rm(part, { force: true });
-        if (control.signal.aborted) throw new Error('已取消');
-        throw e instanceof TypeError ? new Error('連不上網路，請檢查網路後再試') : e;
-      } finally { downloads.delete(id); }
+      const entry = { control, ratio: 0 };
+      downloads.set(id, entry);
+      entry.done = fetchInto(model, control.signal, (r) => { entry.ratio = r; report(`download:${id}`, r); }).finally(() => downloads.delete(id));
+      return entry.done;
     },
-    'speech:cancel-download': (id) => downloads.get(id)?.abort(),
-    'speech:remove': (id) => rm(file(id), { force: true }),
+    'speech:cancel-download': (id) => downloads.get(id)?.control.abort(),
+    'speech:remove': (id) => { verified.delete(id); return rm(file(id), { force: true }); },
 
     async 'speech:begin'() {
       await mkdir(temp, { recursive: true });
       const id = randomUUID();
       const path = join(temp, `${id}.pcm`);
-      recordings.set(id, { path, handle: await open(path, 'w') });
+      recordings.set(id, { path, handle: await open(path, 'w'), control: new AbortController(), running: false });
       return id;
     },
-    /** 取出聲音的途中取消時，把暫存檔清掉。 */
-    async 'speech:discard'(id) {
+    async 'speech:append'(id, data) {
       const entry = recordings.get(id);
-      recordings.delete(id);
-      await entry?.handle.close();
-      if (entry) await rm(entry.path, { force: true });
+      if (!entry) throw cancelled();
+      await entry.handle.write(data);
     },
-    'speech:append': async (id, data) => { await recordings.get(id).handle.write(data); },
-    async 'speech:run'(id, model, prompt) {
-      const { path, handle } = recordings.get(id);
-      recordings.delete(id);
-      await handle.close();
-      const program = await binary();
-      if (running) { await rm(path, { force: true }); throw new Error('正在辨識另一段聲音'); }
+    async 'speech:run'(id, modelId) {
+      const entry = recordings.get(id);
+      if (!entry) throw cancelled();
+      const before = current;
+      if (before && !before.control.signal.aborted) { await discard(id); throw new Error('正在辨識另一段聲音'); }
+      const { path, handle, control: { signal } } = entry;
+      entry.running = true;
+      current = entry;
+      const ended = Promise.withResolvers();
+      entry.ended = ended.promise;
       try {
-        // 留兩個核心給介面和系統。
+        await handle.close();
+        const model = known(modelId);
+        // 剛取消的那次還沒完全結束。
+        await before?.ended;
+        signal.throwIfAborted();
+        await verify(model, signal);
+        const program = await binary();
+        signal.throwIfAborted();
+        // 留一半的核心給介面和系統。
         const threads = String(Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2))));
-        return await new Promise((resolve, reject) => {
-          const child = spawn(program, [file(model), path, threads, prompt], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-          running = child;
-          const out = [];
-          child.stdout.on('data', (d) => out.push(d));
-          child.stderr.on('data', (d) => { const last = String(d).trim().split('\n').at(-1); if (/^\d+$/.test(last)) report('speech', Number(last) / 100); });
-          child.on('error', () => reject(new Error('語音辨識程式無法啟動')));
-          child.on('close', (code, signal) => {
-            if (signal) reject(new Error('已取消'));
-            else if (code) reject(new Error('語音辨識失敗，可以換一個模型再試'));
-            else resolve(JSON.parse(Buffer.concat(out).toString('utf8')));
-          });
-        });
-      } finally { running = undefined; await rm(path, { force: true }); }
+        return await listen(program, [file(model.id), path, threads, model.prompt], signal);
+      } catch (e) { throw signal.aborted ? cancelled() : e; } finally {
+        recordings.delete(id);
+        if (current === entry) current = undefined;
+        ended.resolve();
+        await rm(path, { force: true }).catch((e) => log(`清不掉聲音暫存檔：${explain(e)}`));
+      }
     },
-    'speech:cancel': () => { running?.kill(); },
+    /** 不管在收聲音、核對模型還是辨識，都停得下來。 */
+    async 'speech:cancel'(id) {
+      const entry = recordings.get(id);
+      if (!entry) return;
+      entry.control.abort();
+      if (!entry.running) await discard(id);
+    },
+  };
+  return {
+    actions,
+    busy: () => (downloads.size ? '語音模型還在下載' : current ? '字幕還在聽寫' : undefined),
+    /** 頁面不見了，聽寫的結果沒有人收。下載不受影響，頁面回來之後接得上。 */
+    async release() { await Promise.allSettled([...recordings.keys()].map((id) => actions['speech:cancel'](id))); },
   };
 }
 
@@ -105,44 +181,3 @@ export const pickFaster = (basic, fast) => {
     execFile(basic, [], { windowsHide: true }, (error) => resolve(error ? basic : fast));
   }));
 };
-
-/** Claude 的金鑰與連線。金鑰用系統的安全儲存加密，只在主程序解開，不會傳回介面。 */
-export function createClaude({ path, cipher, connect }) {
-  const load = async () => {
-    const sealed = await readFile(path).catch(() => undefined);
-    if (!sealed) return undefined;
-    try { return cipher.decryptString(sealed); } catch { throw new Error('金鑰讀不出來，請在設定重新填一次'); }
-  };
-  return {
-    'claude:has-key': async () => !!(await stat(path).catch(() => undefined)),
-    async 'claude:set-key'(key) {
-      if (!key) { await rm(path, { force: true }); return; }
-      if (!cipher.isEncryptionAvailable()) throw new Error('這台電腦無法安全保存金鑰');
-      const out = await open(path, 'w', 0o600);
-      try { await out.write(cipher.encryptString(key)); } finally { await out.close(); }
-    },
-    async 'claude:ask'(request) {
-      const key = await load();
-      if (!key) throw new Error('還沒填 Claude 金鑰');
-      return connect(key, request);
-    },
-  };
-}
-
-export async function askClaude(key, request) {
-  const { default: Anthropic } = await import('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey: key, authToken: null });
-  try {
-    const { stop_reason, content } = await client.beta.messages.create(request);
-    return { stop_reason, content };
-  } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError) throw new Error('Claude 金鑰不正確，請在設定重新填一次');
-    if (e instanceof Anthropic.PermissionDeniedError) throw new Error('這把金鑰沒有使用這個模型的權限');
-    if (e instanceof Anthropic.NotFoundError) throw new Error('找不到選擇的 Claude 模型，請在設定換一個');
-    if (e instanceof Anthropic.RateLimitError) throw new Error('Claude 目前太忙或已達用量上限，請稍後再試');
-    if (e instanceof Anthropic.APIConnectionError) throw new Error('連不上 Claude，請檢查網路');
-    if (e instanceof Anthropic.APIError && /credit balance/i.test(e.message)) throw new Error('Claude 帳戶的額度不足');
-    if (e instanceof Anthropic.APIError) throw new Error(`Claude 沒有回應（${e.status ?? '未知'}）`);
-    throw e;
-  }
-}

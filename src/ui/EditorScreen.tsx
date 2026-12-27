@@ -1,5 +1,5 @@
 import { ChevronLeft, Maximize2, Pause, Play, Redo2, SkipBack, SkipForward, Undo2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { SECOND } from '../core/model';
 import { totalDuration } from '../core/timeline';
 import * as act from './actions';
@@ -11,6 +11,7 @@ import { placingOf } from './placing';
 import { Preview } from './Preview';
 import { SettingsDialog } from './SettingsDialog';
 import { CaptionTargetDialog, RecognizeDialog, SilenceDialog } from './SpeechDialogs';
+import { useSignal } from './signal';
 import { type Editor, EditorContext, useEditor, usePlaying, useTime } from './store';
 import { Timeline } from './Timeline';
 import { Toolbar } from './Toolbar';
@@ -23,24 +24,20 @@ function Screen({ onClose }: { onClose(): void }) {
   const e = useEditor();
   const [full, setFull] = useState(false);
   const [over, setOver] = useState(false);
-  useShortcuts(e, full, () => setFull(false));
+  const leaveFull = useCallback(() => setFull(false), []);
+  useShortcuts(e, full, leaveFull);
   useEffect(() => { void act.loadOwnAssets(e); }, [e]);
 
-  const leave = async () => {
-    e.player?.pause();
-    await saveCover(e).catch(console.error);
-    onClose();
-  };
   const empty = !e.project.clips.length;
   return (
     <div
       className={`editor${full ? ' full' : ''}${e.panel ? ' with-panel' : ''}${over ? ' drop' : ''}`}
-      onDragOver={(x) => { if (e.platform.dropped && x.dataTransfer.types.includes('Files')) { x.preventDefault(); setOver(true); } }}
+      onDragOver={(x) => { if (e.platform.dropped && !e.dialog && x.dataTransfer.types.includes('Files')) { x.preventDefault(); setOver(true); } }}
       onDragLeave={(x) => { if (!x.currentTarget.contains(x.relatedTarget as Node)) setOver(false); }}
-      onDrop={(x) => { x.preventDefault(); setOver(false); void e.platform.dropped?.([...x.dataTransfer.files]).then((f) => act.dropFiles(e, f)); }}
+      onDrop={(x) => { x.preventDefault(); setOver(false); if (!e.dialog) void e.platform.dropped?.([...x.dataTransfer.files]).then((f) => act.dropFiles(e, f)); }}
     >
       <header className="top drag">
-        <button className="icon" aria-label="回到我的影片" onClick={() => void leave()}><ChevronLeft size={24} /></button>
+        <button className="icon" aria-label="回到我的影片" onClick={onClose}><ChevronLeft size={24} /></button>
         <h1>{e.project.name}</h1>
         <button className="button primary small" disabled={empty} onClick={() => e.openDialog('export')}>輸出</button>
       </header>
@@ -50,10 +47,8 @@ function Screen({ onClose }: { onClose(): void }) {
       <Timeline />
       <Toolbar />
       <Panel />
-      {e.job && <div className="job" role="status"><i style={{ width: `${e.job.ratio * 100}%` }} /><span>{e.job.title}　{Math.round(e.job.ratio * 100)}%</span><button aria-label="取消處理" onClick={e.job.cancel}><X size={18} /></button></div>}
-      {e.message && (
-        <div className="toast" role="status">{e.message.text}{e.message.action && <button onClick={e.message.action.run}>{e.message.action.label}</button>}</div>
-      )}
+      <JobBar />
+      <Toast />
       {e.dialog === 'export' && <ExportDialog onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'recognize' && <RecognizeDialog onClose={() => e.openDialog(undefined)} />}
       {e.dialog === 'settings' && <SettingsDialog platform={e.platform} onClose={() => e.openDialog(undefined)} />}
@@ -61,6 +56,19 @@ function Screen({ onClose }: { onClose(): void }) {
       {e.dialog === 'silence' && <SilenceDialog onClose={() => e.openDialog(undefined)} />}
     </div>
   );
+}
+
+/** 背景工作的進度。變得很頻繁，只有這一條自己重畫。 */
+function JobBar() {
+  const { job, progress } = useEditor();
+  const ratio = useSignal(progress);
+  if (!job) return null;
+  return <div className="job" role="status"><i style={{ width: `${ratio * 100}%` }} /><span>{job.title}　{Math.round(ratio * 100)}%</span><button aria-label="取消處理" onClick={job.cancel}><X size={18} /></button></div>;
+}
+function Toast() {
+  const message = useSignal(useEditor().message);
+  if (!message) return null;
+  return <div className="toast" role="status">{message.text}{message.action && <button onClick={message.action.run}>{message.action.label}</button>}</div>;
 }
 
 function Transport({ onFull }: { onFull(): void }) {
@@ -114,16 +122,22 @@ function useShortcuts(e: Editor, full: boolean, leaveFull: () => void) {
           home: () => act.toStart(e), end: () => act.toEnd(e),
           escape: () => (full ? leaveFull() : e.marked.size ? e.mark([]) : e.panel ? e.show(undefined) : e.select(undefined)),
         };
-      const action = actions[k.key.toLowerCase()];
-      if (action) { k.preventDefault(); action(); }
+      const name = k.key.toLowerCase();
+      const action = actions[name];
+      if (!action) return;
+      k.preventDefault();
+      // 按住不放時，方向鍵和復原可以連續，播放、複製、貼上只算一次。
+      if (!k.repeat || !(name === ' ' || (command && ['c', 'd', 'v', 'x'].includes(name)))) action();
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
   }, [e, full, leaveFull]);
 }
 
-async function saveCover(e: Editor) {
+/** 沒有改過、也已經有封面的話就不用重畫。 */
+export async function saveCover(e: Editor): Promise<void> {
   const { cover } = e.project;
+  if (e.covered && !e.history.canUndo) return;
   if (cover?.type === 'image') {
     const image = await e.pool.image(e.project.media[cover.mediaId]);
     const k = Math.min(1, 480 / Math.max(image.width, image.height));
@@ -132,11 +146,11 @@ async function saveCover(e: Editor) {
     await e.platform.store(e.id, 'cover.jpg', await small.convertToBlob({ type: 'image/jpeg', quality: 0.82 }));
     return;
   }
-  const canvas = e.player?.stage.renderer.canvas;
-  if (!canvas || !e.project.clips.length) return;
-  await e.player!.stage.render(e.project, e.project.cover?.type === 'frame' ? e.project.cover.time : Math.min(SECOND, totalDuration(e.project) / 2));
-  const scale = 480 / Math.max(canvas.width, canvas.height);
-  const small = new OffscreenCanvas(Math.round(canvas.width * scale), Math.round(canvas.height * scale));
-  small.getContext('2d')!.drawImage(canvas, 0, 0, small.width, small.height);
+  if (!e.player || !e.project.clips.length) return;
+  const picture = await e.player.snapshot(cover?.type === 'frame' ? cover.time : Math.min(SECOND, totalDuration(e.project) / 2));
+  const scale = Math.min(1, 480 / Math.max(picture.width, picture.height));
+  const small = new OffscreenCanvas(Math.round(picture.width * scale), Math.round(picture.height * scale));
+  small.getContext('2d')!.drawImage(picture, 0, 0, small.width, small.height);
+  picture.close();
   await e.platform.store(e.id, 'cover.jpg', await small.convertToBlob({ type: 'image/jpeg', quality: 0.82 }));
 }

@@ -11,11 +11,17 @@ export interface ByteSource {
 export const openInput = (bytes: ByteSource): Input => new Input({
   source: new CustomSource({
     getSize: () => bytes.size, read: (s, e) => bytes.read(s, e), dispose: () => bytes.close?.(), prefetchProfile: 'fileSystem',
+    // 同時會開著好幾支，每支留一點就好。
+    maxCacheSize: 4 << 20,
+    // 預先多讀的那一段失敗沒有關係，真的要用時會再讀一次，那時才算出錯。
+    handleUnhandledError: () => {},
   }),
   formats: ALL_FORMATS,
 });
 
-export async function readAll(bytes: ByteSource): Promise<Blob> {
+/** 整個讀進記憶體。超過 limit 就不讀，免得一個特別大的檔案把 App 撐垮。 */
+export async function readAll(bytes: ByteSource, limit = 500 << 20): Promise<Blob> {
+  if (bytes.size > limit) throw new Error(`這個檔案太大了，最多 ${Math.round(limit / (1 << 20))} MB`);
   const parts: BlobPart[] = [];
   for (let at = 0; at < bytes.size; at += 4 << 20) parts.push(await bytes.read(at, Math.min(bytes.size, at + (4 << 20))) as Uint8Array<ArrayBuffer>);
   return new Blob(parts);

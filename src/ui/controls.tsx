@@ -10,7 +10,16 @@ export const clock = (t: Micros, tenths = false): string => {
 
 export function Dialog({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const d = ref.current!; if (!d.open) d.showModal(); return () => d.close(); }, []);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const d = ref.current!;
+    if (!d.open) d.showModal();
+    // 連按兩次 Esc，瀏覽器會直接關掉，擋不住。先打開回來，能不能關由 onClose 決定。
+    const again = () => { d.showModal(); close.current(); };
+    d.addEventListener('close', again);
+    return () => { d.removeEventListener('close', again); d.close(); };
+  }, []);
   return (
     <dialog ref={ref} className="dialog" onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { e.stopPropagation(); if (e.target === ref.current) onClose(); }}>
       <div className="dialog-body"><h2>{title}</h2>{children}</div>

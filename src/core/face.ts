@@ -6,7 +6,7 @@ export interface Face {
   eyes: [number, number][]; eye: number; nose: [number, number]; mouth: [number, number]; mouthWidth: number;
   cheeks: [number, number][]; jaws: [number, number][]; chin: [number, number];
 }
-export interface FaceTrack { from: Micros; to: Micros; frames: { time: Micros; faces: Face[] }[] }
+export interface FaceTrack { frames: { time: Micros; faces: Face[] }[] }
 
 export interface Beauty {
   location: string; from: Micros; to: Micros;

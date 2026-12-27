@@ -1,6 +1,6 @@
 {
   "name": "yuyu-editor-app",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -58,10 +58,24 @@
     "files": [
       "dist/app/**",
       "electron/main.mjs",
+      "electron/claude.mjs",
+      "electron/disk.mjs",
       "electron/files.mjs",
+      "electron/log.mjs",
+      "electron/policy.mjs",
       "electron/speech.mjs",
-      "electron/preload.cjs"
+      "electron/preload.cjs",
+      "src/shared/*.json"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false,
+      "resetAdHocDarwinSignature": true
+    },
     "mac": {
       "target": [
         "dmg"

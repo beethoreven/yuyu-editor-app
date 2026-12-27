@@ -1,19 +1,19 @@
 import { AudioLines, Check, Download, Eye, EyeOff, Lock, Merge, Move, Pencil, Play, Plus, RotateCcw, Scissors, SpellCheck, Trash2, Upload } from 'lucide-react';
-import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type PointerEvent, type ReactNode, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { splitColor, joinColor } from '../core/color';
 import { type Adjust, BACKGROUND_PADDING, type CaptionItem, type Clip, type Motion, type Project, type Ratio, SECOND, type TextItem, type TextStyle } from '../core/model';
 import { LOOPS, MOTIONS } from '../core/scene';
 import { clipDuration, updateClip } from '../core/timeline';
-import { MAX_CAPTION_TRACKS, captionTracks, editCaptionTrack } from '../core/tracks';
+import { MAX_CAPTION_TRACKS, captionTracks, captionsIn, editCaptionTrack } from '../core/tracks';
 import { EFFECTS } from '../engine/looks';
 import { TRANSITIONS } from '../engine/renderer';
 import * as act from './actions';
 import { Chips, Colors, Rename, Slider, Toggle, clock } from './controls';
 import { FilterThumbs } from './FilterThumbs';
-import { BeautyPanel, CoverPanel, CutoutPanel, DoodlePanel, EnhancePanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel } from './extraPanels';
+import { BeautyPanel, CoverPanel, CutoutPanel, DoodlePanel, EnhancePanel, FontPicker, KeyframePanel, RecordPanel, SoundPanel, StickerPanel, ThemePanel, useMoment } from './extraPanels';
 import { PositionPanel } from './PositionPanel';
 import { readSettings, saveSettings } from './settings';
-import { type CaptionStep, type Editor, type PanelName, useEditor, useTime } from './store';
+import { type CaptionStep, type Editor, EditorContext, type PanelName, useEditor } from './store';
 import { toolsFor } from './Toolbar';
 
 const TITLES: Record<NonNullable<PanelName>, string> = {
@@ -29,7 +29,7 @@ export function Panel() {
   if ((needsClip && !e.clip) || (name === 'text' && e.item?.type !== 'text') || (name === 'layer' && e.item?.type !== 'overlay')) return null;
   const Body = BODIES[name];
   return (
-    <aside className={`panel panel-${name}`} aria-label={TITLES[name]}>
+    <aside className="panel" aria-label={TITLES[name]}>
       <header>{name === 'captions' ? <CaptionSteps /> : <h2>{TITLES[name]}</h2>}<button className="icon done" aria-label="完成" onClick={() => e.show(undefined)}><Check size={22} strokeWidth={2.6} /></button></header>
       <div className="panel-body"><Body key={e.selection?.id} /></div>
     </aside>
@@ -80,7 +80,11 @@ function Volume() {
 function Compare({ without }: { without(c: Clip): Clip }) {
   const e = useEditor();
   const [held, setHeld] = useState(false);
+  const showing = useRef(false);
+  // 按住的時候面板被關掉（例如按 Esc），收不到放開，要自己換回來。
+  useEffect(() => () => { if (showing.current) e.player?.setProject(e.project); }, [e]);
   const show = (original: boolean) => {
+    showing.current = original;
     setHeld(original);
     const id = e.clip?.id;
     const strip = (c: Clip) => (c.id === id ? without(c) : c);
@@ -150,10 +154,10 @@ function Animate() {
   );
 }
 
-/** 五百個轉場太多，先列常用的，其他用分類找。 */
+/** 五百個轉場太多，先列常用的，其他的在「全部」裡。 */
 const COMMON: Record<string, string> = {
   Fade: '淡化', FadeColor: '黑場', DefocusBlur: '失焦', CrossZoom: '推近', SimpleZoom: '放大', CrossWarp: '流動', Directional: '滑動', WhipPan: '甩鏡', CircleOpen: '圓形展開', HeartWipe: '愛心',
-  WindowSlices: '百葉窗', Cube: '立方體', PageCurl: '翻頁', InvertedPageCurl: '翻頁', Ripple: '水波', Dreamy: '夢境', FilmBurn: '底片燒灼', LightStreaks: '光線', Pixelize: '像素', Mosaic: '馬賽克',
+  WindowSlices: '百葉窗', Cube: '立方體', InvertedPageCurl: '翻頁', Ripple: '水波', Dreamy: '夢境', FilmBurn: '底片燒灼', LightStreaks: '光線', Pixelize: '像素', Mosaic: '馬賽克',
   RadialWipe: '時鐘', Swap: '交換', Doorway: '開門', WaterDrop: '水滴', PaperTear: '撕紙', Snowflake: '雪花', StarWipe: '星星', Puzzle: '拼圖', GlitchDisplace: '故障', Bounce: '彈跳',
 };
 const FAVORITES = 'favorite-transitions';
@@ -405,13 +409,12 @@ function Proofread({ count }: { count: number }) {
 
 function CaptionList() {
   const e = useEditor();
-  const time = useTime(SECOND / 10);
-  const list = act.captions(e);
-  const current = list.find((c) => time >= c.start && time < c.start + c.duration)?.id;
+  const { project, group } = e;
+  const list = useMemo(() => captionsIn(project, group.id), [project, group.id]);
+  const current = useMoment((time) => list.find((c) => time >= c.start && time < c.start + c.duration)?.id);
   const [focus, setFocus] = useState<string>();
-  const row = useRef<HTMLLIElement>(null);
-  useEffect(() => { if (!document.activeElement?.matches('.caption-list textarea')) row.current?.scrollIntoView({ block: 'nearest' }); }, [current]);
-  const edit = (c: CaptionItem, text: string) => e.editItem((i) => ({ ...i, text }) as CaptionItem, `caption${c.id}`, c.id);
+  const { marked } = e;
+  const rows = useMemo(() => list.map((c, i) => <CaptionRow key={c.id} c={c} current={c.id === current} marked={marked.has(c.id)} focused={c.id === focus} last={i === list.length - 1} onFocus={setFocus} />), [list, current, marked, focus]);
   return (
     <>
       <div className="row">
@@ -424,32 +427,38 @@ function CaptionList() {
           : <button className="button small" onClick={() => act.markCaptions(e)}>全選</button>)}
       </div>
       {!list.length && <p className="note">還沒有字幕。把播放線移到要的地方，按「加一句」自己打。</p>}
-      <ol className="caption-list">
-        {list.map((c) => (
-          <li key={c.id} ref={c.id === current ? row : undefined} className={`${c.id === current ? 'on' : ''}${e.marked.has(c.id) ? ' marked' : ''}`}>
-            <button className="caption-time" data-tip="跳到這一句" aria-label={`跳到 ${clock(c.start, true)}`} onClick={() => { e.player?.pause(); e.player?.seek(c.start); }}>{clock(c.start, true)}</button>
-            <textarea rows={1} value={c.text} placeholder="輸入字幕" autoFocus={c.id === focus} aria-label="字幕內容"
-              onFocus={() => { setFocus(c.id); e.player?.pause(); if (c.id !== current) e.player?.seek(c.start); }} onBlur={e.settle}
-              onChange={(x) => edit(c, x.target.value.replaceAll('\n', ''))}
-              onKeyDown={(x) => {
-                if (x.key !== 'Enter' || x.nativeEvent.isComposing) return;
-                x.preventDefault();
-                (x.currentTarget.closest('li')?.nextElementSibling?.querySelector('textarea') as HTMLTextAreaElement | null)?.focus();
-              }} />
-            {focus === c.id && (
-              <span className="caption-tools">
-                {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} data-tip={`還原成校對前的「${c.original}」`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c, c.original!)}><RotateCcw size={16} /></button>}
-                <button aria-label="從游標切開" onPointerDown={(x) => { x.preventDefault(); const box = x.currentTarget.closest('li')!.querySelector('textarea')!; act.splitCaption(e, c.id, box.selectionStart); }}><Scissors size={16} /></button>
-                <button aria-label="和下一句合併" disabled={c === list.at(-1)} onClick={() => act.mergeCaption(e, c.id)}><Merge size={16} /></button>
-                <button aria-label="刪除這句" onClick={() => e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== c.id) }))}><Trash2 size={16} /></button>
-              </span>
-            )}
-          </li>
-        ))}
-      </ol>
+      <ol className="caption-list">{rows}</ol>
     </>
   );
 }
+/** 字幕可能有上千句，改一句、換一句都只重畫有變的那幾列，所以不訂閱編輯器。 */
+const CaptionRow = memo(function CaptionRow({ c, current, marked, focused, last, onFocus }: { c: CaptionItem; current: boolean; marked: boolean; focused: boolean; last: boolean; onFocus(id: string): void }) {
+  const e = useContext(EditorContext)!;
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => { if (current && !document.activeElement?.matches('.caption-list textarea')) row.current?.scrollIntoView({ block: 'nearest' }); }, [current]);
+  const edit = (text: string) => e.editItem((i) => ({ ...i, text }) as CaptionItem, `caption${c.id}`, c.id);
+  return (
+    <li ref={row} className={`${current ? 'on' : ''}${marked ? ' marked' : ''}`}>
+      <button className="caption-time" data-tip="跳到這一句" aria-label={`跳到 ${clock(c.start, true)}`} onClick={() => { e.player?.pause(); e.player?.seek(c.start); }}>{clock(c.start, true)}</button>
+      <textarea rows={1} value={c.text} placeholder="輸入字幕" autoFocus={focused} aria-label="字幕內容"
+        onFocus={() => { onFocus(c.id); e.player?.pause(); if (!current) e.player?.seek(c.start); }} onBlur={e.settle}
+        onChange={(x) => edit(x.target.value.replaceAll('\n', ''))}
+        onKeyDown={(x) => {
+          if (x.key !== 'Enter' || x.nativeEvent.isComposing) return;
+          x.preventDefault();
+          (x.currentTarget.closest('li')?.nextElementSibling?.querySelector('textarea') as HTMLTextAreaElement | null)?.focus();
+        }} />
+      {focused && (
+        <span className="caption-tools">
+          {c.original && c.original !== c.text && <button aria-label={`還原成「${c.original}」`} data-tip={`還原成校對前的「${c.original}」`} onPointerDown={(x) => x.preventDefault()} onClick={() => edit(c.original!)}><RotateCcw size={16} /></button>}
+          <button aria-label="從游標切開" onPointerDown={(x) => { x.preventDefault(); const box = x.currentTarget.closest('li')!.querySelector('textarea')!; act.splitCaption(e, c.id, box.selectionStart); }}><Scissors size={16} /></button>
+          <button aria-label="和下一句合併" disabled={last} onClick={() => act.mergeCaption(e, c.id)}><Merge size={16} /></button>
+          <button aria-label="刪除這句" onClick={() => e.edit((p) => ({ ...p, items: p.items.filter((i) => i.id !== c.id) }))}><Trash2 size={16} /></button>
+        </span>
+      )}
+    </li>
+  );
+});
 
 /** 逐句列出原句、改法和理由。預設都不選，選了才會改。 */
 function AdviceList() {

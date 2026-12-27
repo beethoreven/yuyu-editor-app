@@ -83,3 +83,4 @@ export function drawText(t: TextLayer, width: number, height: number): TextPictu
 }
 /** 字型載入後要重畫，否則會一直用到替代字型的舊圖。 */
 export const clearTextCache = (): void => { version++; cache.clear(); };
+export const textVersion = (): number => version;

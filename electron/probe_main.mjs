@@ -1,7 +1,7 @@
 // 用法：electron electron/probe_main.mjs <輸出資料夾> <影片>=<測試,測試> ...
 import { app, BrowserWindow, ipcMain, net, protocol } from 'electron';
 import { mkdir, open, writeFile } from 'node:fs/promises';
-import { basename, join, normalize } from 'node:path';
+import { basename, join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [outDir, ...specs] = process.argv.slice(2);
@@ -32,7 +32,7 @@ for (const [index, spec] of specs.entries()) {
 }
 protocol.handle('app', (req) => {
   const file = normalize(join(root, decodeURIComponent(new URL(req.url).pathname)));
-  if (!file.startsWith(root)) return new Response(null, { status: 403 });
+  if (!file.startsWith(root + sep)) return new Response(null, { status: 403 });
   return net.fetch(pathToFileURL(file).href);
 });
 ipcMain.on('probe:jobs', (e) => { e.returnValue = jobs; });
@@ -53,7 +53,10 @@ ipcMain.on('probe:done', async (_, report) => {
   report.processMB = app.getAppMetrics().map((m) => [m.type, Math.round(m.memory.peakWorkingSetSize / 1024)]);
   await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 1));
   clearTimeout(watchdog);
-  app.exit(0);
+  // 有一步做不完或著色器編不過，就不能算通過。
+  const broken = Object.entries(report).filter(([, r]) => r?.error || r?.failed?.length).map(([name]) => name);
+  if (broken.length) console.error(`沒有通過：${broken.join('、')}，原因在 report.json`);
+  app.exit(broken.length ? 1 : 0);
 });
 const win = new BrowserWindow({
   width: 480, height: 640, show: false,

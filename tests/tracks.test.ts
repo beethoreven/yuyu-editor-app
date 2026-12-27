@@ -102,3 +102,11 @@ describe('多組字幕', () => {
     expect([back.x, back.y]).toEqual([expect.closeTo(0.3), expect.closeTo(0.6)]);
   });
 });
+
+it('專案檔寫了不認得的動畫，就當作沒有動畫', () => {
+  const p = project(['a', 9]);
+  const odd = { id: 'constructor', duration: SECOND };
+  p.items = [{ ...at('t', 'text', 0, 5), animateIn: odd, animateOut: odd, animateLoop: odd } as unknown as Item];
+  const [x] = sceneAt(arrange(p), 0).above;
+  expect(x.type === 'text' && x.text.transform).toEqual(defaultTransform());
+});

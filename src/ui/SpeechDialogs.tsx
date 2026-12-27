@@ -1,22 +1,17 @@
 import { Check } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { toTaiwan } from '../core/chinese';
-import { type CaptionItem, SECOND, newId } from '../core/model';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { SECOND } from '../core/model';
 import { soundSources, sourceOf, usualSources } from '../core/sound';
-import { type Quiet, SPEECH_RATE, type SpeechModel, findQuiet, silentRanges, toCues } from '../core/speech';
+import { Loudness, type SpeechModel, silentRanges } from '../core/speech';
 import { removeRanges, totalDuration } from '../core/timeline';
 import { extractSpeech } from '../engine/audio';
 import { addCaptionSets, captionRoom, filledGroups, swapCaptions } from './actions';
-import { Chips, Dialog, Slider, Toggle, clock } from './controls';
+import { Chips, Dialog, Slider, clock } from './controls';
+import { useSignal } from './signal';
 import { SpeechModels } from './SpeechModels';
 import { type Editor, useEditor } from './store';
+import { Cancelled, recognize } from './tasks';
 
-function join(parts: Int16Array[]): Int16Array {
-  const all = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { all.set(p, at); at += p.length; }
-  return all;
-}
 /** 選了某一條音軌再打開時就只聽那一條，沒選就聽平常會有人說話的。 */
 const startingSources = (e: Editor): string[] => {
   if (e.selection?.type === 'sound') return [e.project.clips.some((c) => c.id === e.selection!.id) ? 'clips' : 'overlay'];
@@ -24,13 +19,12 @@ const startingSources = (e: Editor): string[] => {
   return item && (item.type === 'music' || item.type === 'voice') ? [sourceOf(e.project, item)] : usualSources(e.project);
 };
 
-/** 辨識 → 斷句 → 簡轉繁 → 放進字幕軌。 */
+/** 選要聽哪一條、用哪個模型，然後顯示聽寫的進度。 */
 export function RecognizeDialog({ onClose }: { onClose(): void }) {
   const e = useEditor();
+  const task = useSignal(e.task);
   const [model, setModel] = useState<SpeechModel>();
-  const [work, setWork] = useState<{ step: string; ratio: number }>();
   const [error, setError] = useState<string>();
-  const stopped = useRef(false);
   const ready = useCallback((m: SpeechModel | undefined) => setModel(m), []);
   const filled = filledGroups(e);
   const room = captionRoom(e);
@@ -41,44 +35,25 @@ export function RecognizeDialog({ onClose }: { onClose(): void }) {
 
   const start = async () => {
     if (!keep.length) { setError(sources.length ? '先選要聽哪一條聲音' : '這支影片沒有可以聽寫的聲音'); return; }
-    stopped.current = false;
     setError(undefined);
-    const project = e.project;
-    const parts: Int16Array[] = [];
-    e.platform.awake(true);
-    const sound = async function* () {
-      for await (const part of extractSpeech(e.pool, project, (ratio) => setWork({ step: '正在取出聲音', ratio }), keep)) {
-        if (stopped.current) throw new Error('已取消');
-        parts.push(part);
-        yield part;
-      }
-      setWork({ step: '正在聽寫', ratio: 0 });
-    };
     try {
-      const tokens = await e.platform.speech.transcribe(model!, sound(), (ratio) => setWork({ step: '正在聽寫', ratio }));
-      const cues = toCues(tokens, findQuiet(join(parts), 0.08 * SECOND));
-      if (!cues.length) { setWork(undefined); setError('沒有聽到說話的聲音'); return; }
-      const lines = toTaiwan(cues.map((c) => c.text));
-      const end = totalDuration(project);
-      const items = cues.filter((c) => c.start < end).map((c, i): CaptionItem => ({
-        id: newId(), type: 'caption', text: lines[i], start: c.start, duration: Math.min(c.end, end) - c.start,
-      }));
-      if (target === 'new') { addCaptionSets(e, [{ name: '', captions: items }]); e.say(`加好了 ${items.length} 句字幕`); } else swapCaptions(e, target, items);
+      await recognize(e, model!, keep, target);
       e.showCaptions(await e.platform.claude.hasKey() ? 'proofread' : 'edit');
       onClose();
     } catch (x) {
-      setWork(undefined);
-      if (!stopped.current) setError((x as Error).message);
-    } finally { e.platform.awake(false); }
+      if (x instanceof Cancelled) return;
+      e.platform.log(`聽寫失敗：${(x as Error).message}`);
+      setError((x as Error).message);
+    }
   };
-  const cancel = () => { stopped.current = true; e.platform.speech.cancel(); };
   return (
-    <Dialog title={work ? work.step : '自動產生字幕'} onClose={() => { if (!work) onClose(); }}>
-      {work ? (
+    <Dialog title={task ? task.step : '自動產生字幕'} onClose={() => { if (!task) onClose(); }}>
+      {task ? (
         <>
-          <div className="progress" role="progressbar" aria-valuenow={Math.round(work.ratio * 100)}><i style={{ width: `${work.ratio * 100}%` }} /></div>
-          <p className="note big"><b>{Math.round(work.ratio * 100)}%</b></p>
-          <div className="row end"><button className="button" onClick={cancel}>取消</button></div>
+          <div className="progress" role="progressbar" aria-valuenow={Math.round(task.ratio * 100)}><i style={{ width: `${task.ratio * 100}%` }} /></div>
+          <p className="note big"><b>{Math.round(task.ratio * 100)}%</b></p>
+          {e.platform.kind === 'android' && <p className="note">做完之前請停在這個畫面，離開 App 可能會中斷。</p>}
+          <div className="row end"><button className="button" onClick={task.cancel}>取消</button></div>
         </>
       ) : (
         <>
@@ -129,7 +104,7 @@ export function CaptionTargetDialog({ onClose }: { onClose(): void }) {
 /** 找出沒有聲音的段落，讓使用者看過再剪。 */
 export function SilenceDialog({ onClose }: { onClose(): void }) {
   const e = useEditor();
-  const [sound, setSound] = useState<Int16Array>();
+  const [sound, setSound] = useState<Loudness>();
   const [ratio, setRatio] = useState(0);
   const [least, setLeast] = useState(0.8);
   const [skip, setSkip] = useState<Set<number>>(new Set());
@@ -137,14 +112,15 @@ export function SilenceDialog({ onClose }: { onClose(): void }) {
   useEffect(() => {
     let stop = false;
     if (!usualSources(e.project).length) { setError('這支影片沒有聲音可以判斷'); return; }
+    e.platform.awake(true);
     void (async () => {
-      const parts: Int16Array[] = [];
-      for await (const part of extractSpeech(e.pool, e.project, setRatio)) { if (stop) return; parts.push(part); }
-      setSound(join(parts));
-    })().catch((x) => setError((x as Error).message));
+      const all = new Loudness();
+      for await (const part of extractSpeech(e.pool, e.project, setRatio)) { if (stop) return; all.add(part); }
+      setSound(all);
+    })().catch((x) => { if (!stop) setError((x as Error).message); }).finally(() => e.platform.awake(false));
     return () => { stop = true; };
   }, [e]);
-  const ranges: Quiet[] = sound ? silentRanges(findQuiet(sound, least * SECOND), 0.15 * SECOND, (sound.length / SPEECH_RATE) * SECOND) : [];
+  const ranges = useMemo(() => (sound ? silentRanges(sound.quiet(least * SECOND), 0.15 * SECOND, sound.duration) : []), [sound, least]);
   const chosen = ranges.filter((r) => !skip.has(r.start));
   const total = chosen.reduce((n, r) => n + r.end - r.start, 0);
   const cut = () => {

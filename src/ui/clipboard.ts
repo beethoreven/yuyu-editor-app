@@ -10,6 +10,13 @@ interface Copied { project: string; items: Item[]; clip?: Clip; media: Media[] }
 /** 換到另一支影片還能貼，所以不放在 Editor 裡。 */
 let board: Copied | undefined;
 export const canPaste = (): boolean => !!board;
+/** 剪貼簿裡的東西用到這個專案的哪些檔案，清理時要留著。 */
+export function boardFiles(project: string): string[] {
+  if (board?.project !== project) return [];
+  const clips = [board.clip, ...board.items.map(clipOf)].filter((c) => c !== undefined);
+  return [...board.media.map((m) => m.location), ...clips.flatMap((c) => [c.cutout?.location, c.beauty?.location])]
+    .flatMap((l) => (l?.startsWith('project:') ? [l.slice(8)] : []));
+}
 
 const clipOf = (i: Item) => ('clip' in i ? i.clip : undefined);
 const mediaIds = (items: Item[], clip?: Clip) => new Set([
@@ -23,6 +30,8 @@ export function copy(e: Editor): boolean {
   const clip = e.selection?.type === 'clip' ? e.clip : undefined;
   if (!items.length && !clip) { e.say('先選要複製的東西'); return false; }
   board = { project: e.id, items, clip, media: [...mediaIds(items, clip)].map((id) => e.project.media[id]) };
+  // 工具列要出現「貼上」。
+  e.touch();
   e.say(items.length > 1 ? `複製了 ${items.length} 個，把播放線移到要的地方再貼上` : '複製好了，把播放線移到要的地方再貼上');
   return true;
 }

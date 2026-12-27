@@ -1,4 +1,6 @@
-type Rgb = [number, number, number];
+import { isOwn } from './own';
+
+export type Rgb = [number, number, number];
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const luma = ([r, g, b]: Rgb) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -8,8 +10,9 @@ const lift = (c: Rgb, low: Rgb, high: Rgb): Rgb => c.map((v, i) => low[i] + v * 
 /** 暗部和亮部各染一點顏色。 */
 const split = (c: Rgb, dark: Rgb, light: Rgb): Rgb => { const l = luma(c); return c.map((v, i) => v + mix(dark[i], light[i], l)) as Rgb; };
 
-/** 每個濾鏡都是一個顏色對顏色的函式，載入時算成 LUT。 */
-export const FILTERS: Record<string, { name: string; apply(c: Rgb): Rgb }> = {
+export interface Filter { name: string; apply(c: Rgb): Rgb }
+/** 內建的濾鏡。每個都是一個顏色對顏色的函式，用到時算成 LUT。查詢一律用 filterOf。 */
+export const FILTERS: Record<string, Filter> = {
   daylight: { name: '日光', apply: (c) => split(saturate(c.map((v) => v ** 0.88) as Rgb, 1.08), [0, 0, 0], [0.03, 0.015, -0.02]) },
   milk: { name: '奶油', apply: (c) => lift(saturate(c.map((v) => v ** 0.82) as Rgb, 0.86), [0.05, 0.04, 0.03], [1, 0.985, 0.95]) },
   peach: { name: '蜜桃', apply: (c) => split(saturate(c.map((v) => v ** 0.9) as Rgb, 1.05), [0.03, 0, 0.015], [0.04, 0, 0]) },
@@ -24,6 +27,16 @@ export const FILTERS: Record<string, { name: string; apply(c: Rgb): Rgb }> = {
   noir: { name: '濃黑白', apply: (c) => curve(saturate(c, 0), 0.9) },
 };
 
+const own = new Map<string, Filter>();
+let version = 0;
+/** 自己匯入的濾鏡。id 不是 App 自己產生的格式就略過，內建的不會被換掉。 */
+export function addOwnFilter(id: string, name: string, table: (c: Rgb) => Rgb): void { if (isOwn(id)) { own.set(id, { name, apply: table }); version++; } }
+export function removeOwnFilter(id: string): void { if (own.delete(id)) version++; }
+/** 專案檔裡的 id 可能是任何字串，不能直接拿去查物件：constructor 這類名稱會查到不該有的東西。 */
+export const filterOf = (id: string | undefined): Filter | undefined => (id === undefined ? undefined : own.get(id) ?? (Object.hasOwn(FILTERS, id) ? FILTERS[id] : undefined));
+/** 自己匯入的濾鏡有增減時會變。 */
+export const filterVersion = (): number => version;
+
 export const LUT_SIZE = 33;
 export function bakeLut(apply: (c: Rgb) => Rgb): Uint8Array {
   const n = LUT_SIZE;
@@ -37,7 +50,9 @@ export function bakeLut(apply: (c: Rgb) => Rgb): Uint8Array {
   return data;
 }
 
-export const EFFECTS: Record<string, { name: string; glsl: string }> = {
+export interface Effect { name: string; glsl: string }
+export const effectOf = (id: string): Effect | undefined => (Object.hasOwn(EFFECTS, id) ? EFFECTS[id] : undefined);
+export const EFFECTS: Record<string, Effect> = {
   soft: { name: '柔光', glsl: `vec3 s = vec3(0); for (int x = -3; x <= 3; x++) for (int y = -3; y <= 3; y++) s += at(uv + vec2(x, y) * 0.004 * vec2(1, ratio)); s /= 49.0; vec3 c = at(uv); return mix(c, 1.0 - (1.0 - c) * (1.0 - s * 0.55), strength);` },
   blur: { name: '模糊', glsl: `vec3 s = vec3(0); for (int x = -4; x <= 4; x++) for (int y = -4; y <= 4; y++) s += at(uv + vec2(x, y) * 0.006 * strength * vec2(1, ratio)); return s / 81.0;` },
   shake: { name: '晃動', glsl: `vec2 o = vec2(sin(time * 37.0), cos(time * 29.0)) * 0.015 * strength; return at((uv - 0.5) * (1.0 - 0.05 * strength) + 0.5 + o);` },

@@ -1,9 +1,10 @@
-import { AudioBufferSource, CanvasSource, Mp4OutputFormat, Output, StreamTarget, type StreamTargetChunk, canEncodeAudio, canEncodeVideo } from 'mediabunny';
+import { AudioBufferSource, CanvasSource, canEncodeAudio, canEncodeVideo } from 'mediabunny';
 import { type Project, SECOND } from '../core/model';
 import { canvasSize } from '../core/scene';
 import { totalDuration } from '../core/timeline';
 import { renderAudio, soundPieces } from './audio';
 import type { MediaPool } from './frames';
+import { writeMovie } from './movie';
 import { Stage } from './stage';
 
 export interface ExportSettings { quality: 720 | 1080; fps: 24 | 30 | 60 }
@@ -23,44 +24,41 @@ export async function exportVideo(
 ): Promise<void> {
   const { width, height } = canvasSize(p, settings.quality);
   const bitrate = bitrateFor(settings);
-  const canvas = new OffscreenCanvas(width, height);
-  const stage = new Stage(canvas, pool, true);
-  stage.renderer.resize(width, height);
-  const output = new Output({
-    format: new Mp4OutputFormat({ fastStart: false }),
-    target: new StreamTarget(new WritableStream<StreamTargetChunk>({ write: (c) => writer.write(c.position, c.data) }), { chunked: true }),
-  });
+  let stage: Stage | undefined;
+  /** 顯示晶片重設過，畫好的內容可能是黑的；不能當作沒事，做出一支有黑畫面的影片。 */
+  const intact = () => { if (stage?.renderer.wasLost) throw new ExportError('輸出途中顯示晶片重設了，影片沒有做完。請關掉其他很吃顯示效能的程式，再輸出一次'); };
   try {
-    if (!(await canEncodeVideo('avc', { width, height, bitrate }))) throw new ExportError(`這台裝置無法輸出 ${settings.quality}p，請改用較低的解析度`);
-    const hasSound = soundPieces(p).length > 0;
-    if (hasSound && !(await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 }))) throw new ExportError('這台裝置無法輸出 AAC 聲音');
-    const video = new CanvasSource(canvas, { codec: 'avc', bitrate, keyFrameInterval: 2 });
-    output.addVideoTrack(video, { frameRate: settings.fps });
-    const audio = hasSound ? new AudioBufferSource({ codec: 'aac', bitrate: 192000 }) : undefined;
-    if (audio) output.addAudioTrack(audio);
-    await output.start();
-    const frames = Math.max(1, Math.round((totalDuration(p) / SECOND) * settings.fps));
-    const stop = () => signal.throwIfAborted();
-    const pictures = async () => {
-      for (let i = 0; i < frames; i++) {
-        stop();
-        await stage.render(p, Math.round((i * SECOND) / settings.fps));
-        await video.add(i / settings.fps, 1 / settings.fps);
-        onProgress((i + 1) / frames);
-      }
-      video.close();
-    };
-    const sound = async () => {
-      if (!audio) return;
-      for await (const buffer of renderAudio(pool, p)) { stop(); await audio.add(buffer); }
-      audio.close();
-    };
-    await Promise.all([pictures(), sound()]);
-    await output.finalize();
-    await writer.close();
-  } catch (e) {
-    await output.cancel().catch(() => {});
-    await writer.abort().catch(() => {});
-    throw e;
-  } finally { stage.dispose(); }
+    await writeMovie(writer, signal, async (output) => {
+      const canvas = new OffscreenCanvas(width, height);
+      const made = stage = new Stage(canvas, pool, true);
+      if (!(await canEncodeVideo('avc', { width, height, bitrate }))) throw new ExportError(`這台裝置無法輸出 ${settings.quality}p，請改用較低的解析度`);
+      const hasSound = soundPieces(p).length > 0;
+      if (hasSound && !(await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 }))) throw new ExportError('這台裝置無法輸出 AAC 聲音');
+      const video = new CanvasSource(canvas, { codec: 'avc', bitrate, keyFrameInterval: 2 });
+      output.addVideoTrack(video, { frameRate: settings.fps });
+      const audio = hasSound ? new AudioBufferSource({ codec: 'aac', bitrate: 192000 }) : undefined;
+      if (audio) output.addAudioTrack(audio);
+      await output.start();
+      const frames = Math.max(1, Math.round((totalDuration(p) / SECOND) * settings.fps));
+      const stop = () => signal.throwIfAborted();
+      const pictures = async () => {
+        for (let i = 0; i < frames; i++) {
+          stop();
+          await made.render(p, Math.round((i * SECOND) / settings.fps));
+          intact();
+          await video.add(i / settings.fps, 1 / settings.fps);
+          onProgress((i + 1) / frames);
+        }
+        video.close();
+      };
+      const sound = async () => {
+        if (!audio) return;
+        for await (const buffer of renderAudio(pool, p)) { stop(); await audio.add(buffer); }
+        audio.close();
+      };
+      await Promise.all([pictures(), sound()]);
+      // 重設的通知會晚一點才到，最後一格要等到這裡才能確定。
+      intact();
+    });
+  } finally { stage?.dispose(); }
 }

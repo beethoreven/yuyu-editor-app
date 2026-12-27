@@ -1,16 +1,32 @@
 import { Check, ChevronLeft, ChevronRight, ImagePlus, Undo2, Mic, Play, Plus, Square } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { FONTS, SOUNDS, STICKERS } from '../assets/catalog';
 import { BEAUTY, type BeautyKey, NATURAL, PLAIN } from '../core/face';
 import { setKeyframe, transformAt } from '../core/keyframes';
-import { CUTOUT_MODES, type Cutout, type Item, type Keyframe, SECOND, type Transform, newClip, newId } from '../core/model';
+import { CUTOUT_MODES, type Cutout, type Item, type Keyframe, type Micros, SECOND, type Transform } from '../core/model';
 import { THEMES, applyTheme, clearTheme, themeOf } from '../core/themes';
 import { layout, slotAt, totalDuration } from '../core/timeline';
 import { needFont } from '../engine/fonts';
 import * as act from './actions';
 import { Chips, Colors, Slider, clock } from './controls';
 import { useFilterImages } from './FilterThumbs';
-import { type Editor, useEditor, usePlaying, useTime } from './store';
+import { type Editor, EditorContext, useEditor, usePlaying, useTime } from './store';
+
+/** 從播放位置算出來的值，不一樣了才重畫。播放時每一格都會算，所以 read 要輕，也只能回傳文字、數字這類可以直接比的值。 */
+export function useMoment<T extends string | number | boolean | undefined>(read: (time: Micros) => T): T {
+  const { player } = useContext(EditorContext)!;
+  const subscribe = useCallback((l: () => void) => player?.subscribe(l) ?? (() => {}), [player]);
+  return useSyncExternalStore(subscribe, () => read(player?.time ?? 0));
+}
+/**
+ * 停著的時候才跟著走的播放位置，播放中不變，暫停時再更新。給播放中不需要重畫的東西用；
+ * 按下去才做的事要自己讀 player.time，播放中這裡的是舊的。
+ */
+export function useStill(): Micros {
+  const { player } = useContext(EditorContext)!;
+  const kept = useRef<Micros>(undefined);
+  return useMoment((time) => (player?.isPlaying && kept.current !== undefined ? kept.current : (kept.current = time)));
+}
 
 export function StickerPanel() {
   const e = useEditor();
@@ -46,12 +62,60 @@ export function SoundPanel() {
   );
 }
 
+export interface Recording { from: Micros; stop(): void }
+/**
+ * 一邊播放一邊錄，停下來就放到時間軸上。關掉專案時會先停止，並等錄到的存好才關。
+ * gone 是等待期間使用者已經離開；ended 在停止錄音時呼叫。
+ */
+export async function recordVoice(e: Editor, gone: () => boolean, ended: () => void): Promise<Recording | undefined> {
+  let given = false;
+  const giveUp = () => { given = true; };
+  e.stopRecording = giveUp;
+  let stream: MediaStream | undefined;
+  const release = () => stream?.getTracks().forEach((t) => t.stop());
+  try {
+    if (!(await e.platform.askMicrophone())) throw new Error('沒有麥克風的使用權限，請到系統設定打開');
+    if (given || gone()) return undefined;
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => { throw new Error('無法使用麥克風，請檢查權限'); });
+    if (given || gone()) { release(); return undefined; }
+    const total = totalDuration(e.project);
+    if ((e.player?.time ?? 0) >= total - SECOND / 10) e.player?.seek(0);
+    const from = e.player?.time ?? 0;
+    const recorder = new MediaRecorder(stream);
+    const parts: Blob[] = [];
+    let lead = 0;
+    recorder.ondataavailable = (x) => parts.push(x.data);
+    await new Promise((ok) => { recorder.onstart = ok; recorder.start(1000); });
+    if (given || gone()) { recorder.stop(); release(); return undefined; }
+    const began = performance.now();
+    const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); e.player?.pause(); };
+    e.platform.awake(true, true);
+    // 一開始錄就登記，停止之後還要等一下才拿得到聲音，這段時間專案不能先關掉。
+    void e.hold(new Promise<void>((done) => {
+      recorder.onstop = () => {
+        release();
+        e.platform.awake(false, true);
+        if (e.stopRecording === stop) e.stopRecording = undefined;
+        ended();
+        void act.addVoice(e, new Blob(parts, { type: recorder.mimeType }), from, lead).finally(done);
+      };
+    }));
+    e.stopRecording = stop;
+    void (async () => {
+      await e.player?.play();
+      // 錄音比播放早開始，多錄的那一小段要剪掉，聲音才對得上畫面。
+      lead = Math.round((performance.now() - began) * 1000) + 120_000;
+    })().catch((x) => { stop(); e.fail(x); });
+    return { from, stop };
+  } catch (x) { release(); throw x; } finally { if (e.stopRecording === giveUp) e.stopRecording = undefined; }
+}
+
 /** 對著播放中的影片錄旁白。 */
 export function RecordPanel() {
   const e = useEditor();
   const playing = usePlaying();
   const time = useTime(SECOND / 10);
-  const [run, setRun] = useState<{ stop(): void; from: number }>();
+  const [run, setRun] = useState<Recording>();
   const active = useRef(run);
   active.current = run;
   const started = useRef(false);
@@ -62,32 +126,14 @@ export function RecordPanel() {
   const state = useRef<'idle' | 'starting' | 'gone'>('idle');
   useEffect(() => { state.current = 'idle'; return () => { state.current = 'gone'; }; }, []);
   const start = async () => {
-    if (state.current !== 'idle' || run) return;
+    if (state.current !== 'idle' || active.current) return;
     state.current = 'starting';
-    let stream: MediaStream | undefined;
-    const release = () => stream?.getTracks().forEach((t) => t.stop());
     // 等待期間面板可能已經關掉，這時候就不要開始錄。
     const gone = () => (state.current as string) === 'gone';
     try {
-      if (!(await e.platform.askMicrophone())) throw new Error('沒有麥克風的使用權限，請到系統設定打開');
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => { throw new Error('無法使用麥克風，請檢查權限'); });
-      if (gone()) { release(); return; }
-      const total = totalDuration(e.project);
-      if ((e.player?.time ?? 0) >= total - SECOND / 10) e.player?.seek(0);
-      const from = e.player?.time ?? 0;
-      const recorder = new MediaRecorder(stream);
-      const parts: Blob[] = [];
-      let lead = 0;
-      recorder.ondataavailable = (x) => parts.push(x.data);
-      recorder.onstop = () => { release(); setRun(undefined); void act.addVoice(e, new Blob(parts, { type: recorder.mimeType }), from, lead); };
-      await new Promise((ok) => { recorder.onstart = ok; recorder.start(1000); });
-      if (gone()) { recorder.onstop = null; recorder.stop(); release(); return; }
-      const began = performance.now();
-      setRun({ from, stop: () => { if (recorder.state !== 'inactive') recorder.stop(); e.player?.pause(); } });
-      await e.player?.play();
-      // 錄音比播放早開始，多錄的那一小段要剪掉，聲音才對得上畫面。
-      lead = Math.round((performance.now() - began) * 1000) + 120_000;
-    } catch (x) { release(); e.fail(x); } finally { if (!gone()) state.current = 'idle'; }
+      active.current = await recordVoice(e, gone, () => setRun(undefined));
+      if (gone()) active.current?.stop(); else setRun(active.current);
+    } catch (x) { e.fail(x); } finally { if (!gone()) state.current = 'idle'; }
   };
   return (
     <div className="record">
@@ -133,24 +179,30 @@ export function animated(e: Editor): { start: number; transform: Transform; keyf
   if (!slot) return undefined;
   return { start: slot.start, duration: 'duration' in slot ? slot.duration : slot.end - slot.start, transform: clip.transform, keyframes: clip.keyframes, set: (c, tag) => e.editClip(c, tag) };
 }
+/** 播放線的前一格、這一格、後一格是第幾個影格，沒有就是 -1。time 從這個東西的開頭算起。 */
+export const around = (keyframes: Keyframe[], time: Micros): [before: number, here: number, after: number] => [
+  keyframes.findLastIndex((k) => k.time < time - 1000), keyframes.findIndex((k) => Math.abs(k.time - time) < SECOND / 40), keyframes.findIndex((k) => k.time > time + 1000),
+];
 export function KeyframePanel() {
   const e = useEditor();
-  const now = useTime();
   const a = animated(e);
-  if (!a) return null;
-  const local = Math.max(0, Math.min(a.duration, now - a.start));
   // 剪掉的部分還留著影格，讓動畫保持原樣，但不列出來。
-  const seen = a.keyframes.filter((k) => k.time >= 0 && k.time <= a.duration);
-  const here = seen.find((k) => Math.abs(k.time - local) < SECOND / 40);
+  const seen = a?.keyframes.filter((k) => k.time >= 0 && k.time <= a.duration) ?? [];
+  const local = (time: Micros) => (a ? Math.max(0, Math.min(a.duration, time - a.start)) : 0);
+  const [before, at, after] = useMoment((time) => around(seen, local(time)).join()).split(',').map(Number);
+  if (!a) return null;
+  const here = seen[at];
+  // 播放中按下去時，播放線已經走到別的地方，要用當下的位置。
+  const now = () => local(e.player?.time ?? 0);
   const go = (k: Keyframe | undefined) => { if (k) { e.player?.pause(); e.player?.seek(a.start + k.time); } };
-  const add = () => { const { flip: _, ...values } = transformAt(a.transform, a.keyframes, local); a.set({ keyframes: setKeyframe(a.keyframes, local, values) }); };
+  const add = () => { const { flip: _, ...values } = transformAt(a.transform, a.keyframes, now()); a.set({ keyframes: setKeyframe(a.keyframes, now(), values) }); };
   return (
     <>
       <p className="note">在兩個時間點各加一格，把東西移到不同的位置或大小，中間就會自己慢慢變過去。</p>
       <div className="row">
-        <button className="icon" aria-label="上一格" disabled={!seen.some((k) => k.time < local - 1000)} onClick={() => go(seen.findLast((k) => k.time < local - 1000))}><ChevronLeft size={22} /></button>
+        <button className="icon" aria-label="上一格" disabled={before < 0} onClick={() => go(seen[around(seen, now())[0]])}><ChevronLeft size={22} /></button>
         {here ? <button className="button" onClick={() => a.set({ keyframes: a.keyframes.filter((k) => k !== here) })}>刪掉這一格</button> : <button className="button primary" onClick={add}><Plus size={18} />在這裡加一格</button>}
-        <button className="icon" aria-label="下一格" disabled={!seen.some((k) => k.time > local + 1000)} onClick={() => go(seen.find((k) => k.time > local + 1000))}><ChevronRight size={22} /></button>
+        <button className="icon" aria-label="下一格" disabled={after < 0} onClick={() => go(seen[around(seen, now())[2]])}><ChevronRight size={22} /></button>
         {!!a.keyframes.length && <button className="button small" onClick={() => a.set({ keyframes: [] })}>全部清掉</button>}
       </div>
       <p className="note">目前有 {seen.length} 格</p>

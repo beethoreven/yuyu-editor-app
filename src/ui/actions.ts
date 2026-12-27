@@ -8,14 +8,15 @@ import { formatSrt, parseSrt } from '../core/srt';
 import { MAX_CAPTION_TRACKS, addCaptionTrack, captionTracks, captionsIn, editCaptionTrack, freshName, newCaptionTrack, removeCaptionTrack, replaceCaptions } from '../core/tracks';
 import { linkedSound, muteClip, soundItem } from '../core/sound';
 import { thin } from '../core/track';
-import { cutItem, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, matchFraming, removeClip, slotAt, splitAt, totalDuration, updateClip } from '../core/timeline';
-import { addFont } from '../engine/fonts';
-import { STICKER_SIZE } from '../engine/stickers';
-import { FILTERS } from '../engine/looks';
+import { cutItem, deleteLeft, deleteRight, duplicateClip, freezeAt, insertClips, layout, matchFraming, removeClip, replaceClips, slotAt, splitAt, totalDuration, updateClip } from '../core/timeline';
+import { addFont, removeFont } from '../engine/fonts';
+import { STICKER_SIZE, clearStickers } from '../engine/stickers';
+import { addOwnFilter, removeOwnFilter } from '../engine/looks';
 import { canvasSize } from '../core/scene';
 import { NATURAL } from '../core/face';
 import { enhance } from '../engine/enhance';
 import { findFaces } from '../engine/faces';
+import { releaseModels } from '../engine/models';
 import { follow, keepPerson, makeMatte } from '../engine/vision';
 import { describeMedia, readAll } from '../engine/source';
 import type { Picked } from '../platform/platform';
@@ -23,12 +24,18 @@ import type { Editor, PanelName, Stroke } from './store';
 
 const now = (e: Editor): Micros => e.player?.time ?? 0;
 
-async function describe(e: Editor, files: Picked[]) {
-  const found = [];
+/** 一個打不開不影響其他的，最後說明是哪幾個。 */
+async function describe(e: Editor, files: Picked[]): Promise<Media[]> {
+  const found: Media[] = [];
+  const failed: string[] = [];
+  let reason = '';
   for (const f of files) {
-    const bytes = await e.platform.open(e.id, f.location);
-    try { found.push(await describeMedia(bytes, f.name, f.location)); } catch (error) { e.fail(error); } finally { bytes.close?.(); }
+    try {
+      const bytes = await e.platform.open(e.id, f.location);
+      try { found.push(await describeMedia(bytes, f.name, f.location)); } finally { bytes.close?.(); }
+    } catch (error) { console.error(error); failed.push(f.name); reason = (error as Error).message; }
   }
+  if (failed.length) e.fail(new Error(files.length === 1 ? reason : `${found.length ? `加了 ${found.length} 個，` : ''}「${failed.join('」「')}」打不開：${reason}`));
   return found;
 }
 /** 需要等的動作都包這一層，出錯時告訴使用者。 */
@@ -96,14 +103,13 @@ export const addOwnSticker = guard(async (e) => {
 
 /** 把 App 產生的聲音存進專案資料夾，再放到時間軸上。 */
 async function addOwnSound(e: Editor, name: string, data: Blob, type: 'music' | 'voice', start: Micros, lead = 0): Promise<void> {
-  const taken = new Set(Object.values(e.project.media).map((m) => m.location));
-  const [base, extension] = [name.replace(/\.[^.]+$/, ''), name.split('.').at(-1)];
-  let file = name;
-  for (let i = 2; taken.has(`project:${file}`); i++) file = `${base} ${i}.${extension}`;
-  const location = await e.platform.store(e.id, file, data);
+  // 內建音效可以再加一次；旁白是使用者錄的，不能當成可以清掉的檔案。
+  const [kind, store] = type === 'music' ? ['音效', e.make] : ['旁白', (n: string, d: Blob) => e.platform.store(e.id, n, d)];
+  // 檔名帶編號，才不會蓋掉資料夾裡同名的檔案，也不會蓋掉復原之前錄的那一段。
+  const location = await store(`${kind}-${newId().slice(0, 8)}.${name.split('.').at(-1)}`, data);
   const bytes = await e.platform.open(e.id, location);
   let media: Media;
-  try { media = { ...(await describeMedia(bytes, file, location)), kind: 'audio' }; } finally { bytes.close?.(); }
+  try { media = { ...(await describeMedia(bytes, name, location)), kind: 'audio' }; } finally { bytes.close?.(); }
   const clip = { ...newClip(media), in: Math.min(lead, Math.max(0, media.duration - SECOND / 10)) };
   const item: Item = { id: newId(), type, start, duration: clip.out - clip.in, clip };
   e.edit((p) => ({ ...p, media: { ...p.media, [media.id]: media }, items: [...p.items, item] }));
@@ -112,13 +118,15 @@ async function addOwnSound(e: Editor, name: string, data: Blob, type: 'music' | 
 export const addVoice = guard((e, data: Blob, start: Micros, lead: Micros) => addOwnSound(e, `旁白.${data.type.includes('mp4') ? 'm4a' : 'webm'}`, data, 'voice', start, lead));
 export const addSound = guard(async (e, s: SoundAsset) => addOwnSound(e, `${s.name}.${s.url.split('.').at(-1)!.split('?')[0]}`, await (await fetch(s.url)).blob(), 'music', now(e)));
 
+/** 字型和濾鏡最多多大。 */
+const ASSET_LIMIT = 100 << 20;
 async function importFile(e: Editor, kind: 'font' | 'lut'): Promise<{ name: string; location: string; data: ArrayBuffer } | undefined> {
   const [file] = await e.platform.pick(kind, false);
   if (!file) return undefined;
   const bytes = await e.platform.open(e.id, file.location);
   try {
-    const blob = await readAll(bytes);
-    return { name: file.name.replace(/\.[^.]+$/, ''), location: await e.platform.store(e.id, `${newId().slice(0, 8)}-${file.name}`, blob), data: await blob.arrayBuffer() };
+    const blob = await readAll(bytes, ASSET_LIMIT);
+    return { name: file.name.replace(/\.[^.]+$/, ''), location: await e.make(`${newId().slice(0, 8)}-${file.name}`, blob), data: await blob.arrayBuffer() };
   } finally { bytes.close?.(); }
 }
 export async function importFont(e: Editor): Promise<string | undefined> {
@@ -135,18 +143,34 @@ export const importLut = guard(async (e) => {
   const f = await importFile(e, 'lut');
   if (!f) return;
   const id = `own-${newId()}`;
-  FILTERS[id] = { name: f.name, apply: parseCube(new TextDecoder().decode(f.data)) };
+  addOwnFilter(id, f.name, parseCube(new TextDecoder().decode(f.data)));
   e.edit((p) => ({ ...p, luts: [...(p.luts ?? []), { id, name: f.name, location: f.location }] }));
   if (e.clip) e.editClip({ filter: { id, strength: 1 } });
 });
+/** 最近打開的專案。馬上重開同一個時，前一次的清理不能動到它的字型和濾鏡。 */
+let latest: Editor | undefined;
 /** 開啟專案時把自己匯入的字型和濾鏡載回來。 */
 export async function loadOwnAssets(e: Editor): Promise<void> {
-  const read = async (location: string) => { const b = await e.platform.open(e.id, location); try { return await (await readAll(b)).arrayBuffer(); } finally { b.close?.(); } };
+  latest = e;
+  const read = async (location: string) => { const b = await e.platform.open(e.id, location); try { return await (await readAll(b, ASSET_LIMIT)).arrayBuffer(); } finally { b.close?.(); } };
   await Promise.all([
     ...(e.project.fonts ?? []).map(async (f) => addFont(f.family, await read(f.location))),
-    ...(e.project.luts ?? []).map(async (l) => { FILTERS[l.id] = { name: l.name, apply: parseCube(new TextDecoder().decode(await read(l.location))) }; }),
+    ...(e.project.luts ?? []).map(async (l) => addOwnFilter(l.id, l.name, parseCube(new TextDecoder().decode(await read(l.location))))),
   ].map((job) => job.catch(e.fail)));
+  // 載到一半就關掉的話，晚到的也要拿掉。
+  if (e.closed) { forgetOwnAssets(e); return; }
   e.player?.refresh();
+  e.touch();
+}
+/** 關掉專案時放掉它的字型和濾鏡，以及很佔記憶體的模型和動態貼紙。 */
+export function forgetOwnAssets(e: Editor): void {
+  const other = latest !== e && !latest?.closed ? latest : undefined;
+  const kept = new Set([...(other?.project.fonts ?? []).map((f) => f.family), ...(other?.project.luts ?? []).map((l) => l.id)]);
+  for (const f of e.project.fonts ?? []) if (!kept.has(f.family)) removeFont(f.family);
+  for (const l of e.project.luts ?? []) if (!kept.has(l.id)) removeOwnFilter(l.id);
+  if (other) return;
+  clearStickers();
+  releaseModels();
 }
 
 /** 目前那一組的字幕。 */
@@ -191,9 +215,11 @@ export function addAdvice(e: Editor, found: Map<string, Advice>, group = e.group
   const kept = new Map(captions(e, group).flatMap((c): [string, Advice][] => {
     const a = found.get(c.id);
     const options = a?.options.filter((o) => !c.declined?.includes(o)) ?? [];
-    return a && options.length ? [[c.id, { ...a, options }]] : [];
+    // 校對途中自己改過的句子，建議已經對不上了。
+    return a && a.from === c.text && options.length ? [[c.id, { ...a, options }]] : [];
   }));
-  e.setPicks({});
+  // 只清掉有新建議的那幾句，其他已經選好的留著。
+  e.setPicks(Object.fromEntries(Object.entries(e.picks).filter(([id]) => !kept.has(id))));
   if (kept.size || pendingAdvice(e, group).length) e.edit((p) => ({ ...p, items: p.items.map((i) => (i.type === 'caption' && mine.has(i.id) ? { ...i, advice: kept.get(i.id) } : i)) }));
   return kept.size;
 }
@@ -202,12 +228,10 @@ export const proofreadCaptions = (e: Editor, words: string) => e.work('正在校
   // 校對途中可能切去看另一組，建議要放回開始時的那一組。
   const group = e.group.id;
   const list = captions(e).filter((c) => c.text.trim());
-  const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('已取消'))));
-  const done = await Promise.race([cancelled, proofread(list.map((c) => c.text), words, readSettings().claudeModel, (r) => {
-    signal.throwIfAborted();
-    return e.platform.claude.ask(r);
-  }, progress)]);
+  // 取消時，已經校對好的那幾批照樣留著。
+  const done = await proofread(list.map((c) => c.text), words, readSettings().claudeModel, (r) => e.platform.claude.ask(r, signal), progress, signal);
   if (done.error && !done.advice.size) throw done.error;
+  if (signal.aborted && !done.advice.size) return;
   const count = addAdvice(e, new Map([...done.advice].map(([i, a]): [string, Advice] => [list[i].id, a])), group);
   const missed = done.skipped ? `，有 ${done.skipped} 句沒校對到${done.error ? `：${done.error.message}` : ''}` : '';
   const looking = e.panel === 'captions' && e.group.id === group;
@@ -235,7 +259,7 @@ type CaptionSet = NonNullable<Editor['incoming']>;
 async function readSrt(e: Editor, file: Picked): Promise<CaptionSet> {
   const bytes = await e.platform.open(e.id, file.location);
   let raw: ArrayBuffer;
-  try { raw = await (await readAll(bytes)).arrayBuffer(); } finally { bytes.close?.(); }
+  try { raw = await (await readAll(bytes, 20 << 20)).arrayBuffer(); } finally { bytes.close?.(); }
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { text = new TextDecoder('big5').decode(raw); }
   return {
@@ -394,6 +418,8 @@ export function remove(e: Editor) {
 const covered = (c: Clip, done: { from: Micros; to: Micros } | undefined) => !!done && done.from <= (c.freezeAt ?? c.in) && done.to >= (c.freezeAt ?? c.out);
 export const needsMatte = (e: Editor): boolean => !!e.clip && !covered(e.clip, e.clip.cutout);
 export const needsFaces = (e: Editor): boolean => !!e.clip && !covered(e.clip, e.clip.beauty);
+/** 處理的結果邊做邊寫進專案資料夾，長的影片才不會整支放在記憶體。 */
+const placeFor = (e: Editor, kind: string) => (extension: string) => e.makeSlowly(`${kind}-${newId().slice(0, 8)}.${extension}`);
 /** 要分析素材的哪一段：前後多留半秒，之後稍微拉長片段不用重算。 */
 function span(e: Editor, clip: Clip) {
   const media = e.project.media[clip.mediaId];
@@ -411,7 +437,11 @@ const allClips = (p: Project) => [...p.clips, ...p.items.flatMap((i) => ('clip' 
 function finishClip(e: Editor, clip: Clip, before: Set<string>, range: { from: Micros; to: Micros }, change: (c: Clip) => Partial<Clip>, added?: Media): boolean {
   const mine = (c: Clip) => c.id === clip.id || (!before.has(c.id) && c.mediaId === clip.mediaId && covered(c, range));
   if (!allClips(e.project).some(mine)) return false;
-  e.edit((p) => withClip(added ? { ...p, media: { ...p.media, [added.id]: added } } : p, (c) => (mine(c) ? { ...c, ...change(c) } : c)));
+  e.edit((p) => {
+    const next = withClip(added ? { ...p, media: { ...p.media, [added.id]: added } } : p, (c) => (mine(c) ? { ...c, ...change(c) } : c));
+    // 換了素材，長度可能差一兩格，後面的字幕和文字要跟著移。
+    return added ? replaceClips({ ...next, clips: p.clips }, next.clips) : next;
+  });
   return true;
 }
 export function cutout(e: Editor): Promise<void> {
@@ -419,9 +449,8 @@ export function cutout(e: Editor): Promise<void> {
   const { media, from, to } = span(e, clip);
   const before = new Set(allClips(e.project).map((c) => c.id));
   return e.work('正在去背', async (progress, signal) => {
-    const blob = await makeMatte(e.pool, media, from, to, progress, signal);
+    const location = await makeMatte(e.pool, media, from, to, placeFor(e, '去背'), progress, signal);
     signal.throwIfAborted();
-    const location = await e.platform.store(e.id, `去背-${newId().slice(0, 8)}.${blob.type.includes('png') ? 'png' : 'mp4'}`, blob);
     const set = { location, from, to, mode: clip.cutout?.mode ?? 'remove', color: clip.cutout?.color ?? '#ffb185', edge: clip.cutout?.edge ?? 0 } as const;
     if (finishClip(e, clip, before, { from, to }, () => ({ cutout: set }))) e.say('去背完成');
   });
@@ -433,6 +462,9 @@ export const pickCutoutImage = guard(async (e) => {
   const cutout = { ...clip.cutout, mode: 'image' as const, imageId: media.id };
   e.edit((p) => withClip({ ...p, media: { ...p.media, [media.id]: media } }, (c) => (c.id === clip.id ? { ...c, cutout } : c)));
 });
+
+/** 在畫面上的位置和動畫，用來看處理期間有沒有被移動過。 */
+const looksOf = (i: Item) => (i.type === 'overlay' ? [i.clip.transform, i.clip.keyframes] : 'transform' in i ? [i.transform, i.keyframes] : []);
 
 /** 讓選到的文字、貼紙或畫中畫，跟著它現在蓋住的東西走。 */
 export function followTarget(e: Editor): Promise<void> {
@@ -464,6 +496,9 @@ export function followTarget(e: Editor): Promise<void> {
   return e.work('正在追蹤', async (progress, signal) => {
     const path = await follow(e.pool, media, clip, point, at - slot.start, end - slot.start, progress, signal);
     if (path.length < 3) throw new Error('跟不上這個目標，換一個顏色或花紋明顯的地方試試');
+    const still = e.project.items.find((i) => i.id === item.id);
+    if (!still) return;
+    if (still.start !== item.start || still.duration !== item.duration || JSON.stringify(looksOf(still)) !== JSON.stringify(looksOf(item)) || slotAt(layout(e.project.clips), at)?.clip !== clip) throw new Error('處理期間它或影片被改過，請再按一次「跟著目標」');
     const keyframes = thin(path.map((p) => ({ time: p.time + slot.start - item.start, ...toCanvas(p.x, p.y) })), 0.006);
     e.editItem((i) => (i.type === 'overlay' ? { ...i, clip: { ...i.clip, keyframes } } : { ...i, keyframes }) as Item, undefined, item.id);
     const lost = at - slot.start + (end - at) - path.at(-1)!.time > SECOND / 2;
@@ -479,7 +514,7 @@ export function keepInFrame(e: Editor): Promise<void> {
     const change = { transform: { ...clip.transform, ...found.keyframes[0].values, scale: found.scale, rotation: 0 }, keyframes: found.keyframes.length > 1 ? found.keyframes : [] };
     const now = e.project.clips.find((c) => c.id === clip.id);
     if (!now) return;
-    if (now.in !== clip.in || now.out !== clip.out || now.speed !== clip.speed || now.reverse !== clip.reverse) throw new Error('處理期間這段影片被改過，請再按一次「跟著人」');
+    if (now.in !== clip.in || now.out !== clip.out || now.speed !== clip.speed || now.reverse !== clip.reverse || now.transform !== clip.transform || now.keyframes !== clip.keyframes) throw new Error('處理期間這段影片被改過，請再按一次「跟著人」');
     e.edit((p) => updateClip(p, clip.id, change));
     e.say('畫面會跟著人走了');
   });
@@ -492,7 +527,8 @@ export function beautify(e: Editor): Promise<void> {
   return e.work('正在找臉', async (progress, signal) => {
     const track = await findFaces(e.pool, media, from, to, progress, signal);
     if (!track.frames.some((f) => f.faces.length)) throw new Error('這段影片裡沒有找到臉');
-    const location = await e.platform.store(e.id, `美顏-${newId().slice(0, 8)}.json`, new Blob([JSON.stringify(track)]));
+    const location = await e.make(`美顏-${newId().slice(0, 8)}.json`, new Blob([JSON.stringify(track)]));
+    signal.throwIfAborted();
     if (finishClip(e, clip, before, { from, to }, () => ({ beauty: { ...NATURAL, ...clip.beauty, location, from, to } }))) e.say('可以調整了');
   });
 }
@@ -545,13 +581,14 @@ export function restore(e: Editor): Promise<void> {
   const { media, from, to } = span(e, clip);
   const before = new Set(allClips(e.project).map((c) => c.id));
   return e.work('正在修復畫質', async (progress, signal) => {
-    const blob = await enhance(e.pool, media, from, to, progress, signal);
+    const location = await enhance(e.pool, media, from, to, placeFor(e, '修復'), progress, signal);
     signal.throwIfAborted();
-    const file = `修復-${newId().slice(0, 8)}.mp4`;
-    const location = await e.platform.store(e.id, file, blob);
     const bytes = await e.platform.open(e.id, location);
     let made: Media;
     try { made = await describeMedia(bytes, `${media.name}（修復）`.replace(/(\.[^.（]+)（修復）$/, '（修復）$1'), location); } finally { bytes.close?.(); }
+    signal.throwIfAborted();
+    // 處理期間把片段拉長的話，新的影片蓋不滿，硬套會把片段剪短。
+    if (allClips(e.project).some((c) => c.id === clip.id && !covered(c, { from, to }))) throw new Error('處理期間這段影片被拉長了，請再修復一次');
     const applied = finishClip(e, clip, before, { from, to }, (c) => {
       const by = c.freezeAt === undefined ? from : 0;
       return {

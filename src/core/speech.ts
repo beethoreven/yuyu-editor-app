@@ -1,3 +1,4 @@
+import models from '../shared/models.json';
 import type { Micros } from './model';
 import type { Cue } from './srt';
 
@@ -5,57 +6,59 @@ import type { Cue } from './srt';
 export interface Token { text: string; start: number; end: number; first?: boolean }
 export const SPEECH_RATE = 16000;
 
-export interface SpeechModel { id: string; name: string; note: string; url: string; bytes: number; sha256: string; prompt: string }
-const HINT = '以下是台灣國語的字幕，使用繁體中文與標點符號。';
-export const SPEECH_MODELS: SpeechModel[] = [
-  {
-    id: 'breeze-25', name: 'Breeze 25', note: '針對台灣國語調校，最準，比較慢', bytes: 1080732108, prompt: '',
-    url: 'https://huggingface.co/alan314159/Breeze-ASR-25-whispercpp/resolve/main/ggml-model-q5_k.bin',
-    sha256: '8efbf0ce8a3f50fe332b7617da787fb81354b358c288b008d3bdef8359df64c6',
-  },
-  {
-    id: 'small', name: 'Whisper 小', note: '快很多，一般說話夠用', bytes: 190085487, prompt: HINT,
-    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
-    sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
-  },
-  {
-    id: 'base', name: 'Whisper 最小', note: '最快，錯字會比較多', bytes: 59707625, prompt: HINT,
-    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
-    sha256: '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898',
-  },
-];
+/** 網址、大小和檢查碼由原生層自己讀同一份檔案，介面只用得到這些。 */
+export interface SpeechModel { id: string; name: string; note: string; bytes: number }
+export const SPEECH_MODELS: SpeechModel[] = models;
 
 export interface Quiet { start: Micros; end: Micros }
 
-/**
- * 找出安靜的段落。門檻依這段聲音自己的底噪和音量決定，
- * 在吵的地方拍的影片也分得出有沒有人講話。
- */
-export function findQuiet(samples: Int16Array, minimum: Micros, rate = SPEECH_RATE): Quiet[] {
-  const size = Math.round(rate * 0.02);
-  const levels: number[] = [];
-  for (let at = 0; at + size <= samples.length; at += size) {
-    let sum = 0;
-    for (let i = at; i < at + size; i++) sum += samples[i] ** 2;
-    levels.push(10 * Math.log10(sum / size / 32768 ** 2 + 1e-10));
-  }
-  if (!levels.length) return [];
-  const sorted = [...levels].sort((a, b) => a - b);
-  const [floor, loud] = [sorted[Math.floor(sorted.length * 0.1)], sorted[Math.floor(sorted.length * 0.95)]];
-  // 幾乎沒有起伏：整段都很小聲才算安靜，否則是持續的聲音，不能當成沒人講話。
-  const threshold = loud - floor < 8 ? -50 : Math.max(-60, Math.min(floor + (loud - floor) * 0.3, loud - 12));
-  const step = (size / rate) * 1e6;
-  const out: Quiet[] = [];
-  let from = -1;
-  for (let i = 0; i <= levels.length; i++) {
-    const quiet = i < levels.length && levels[i] < threshold;
-    if (quiet && from < 0) from = i;
-    if (!quiet && from >= 0) {
-      if ((i - from) * step >= minimum) out.push({ start: Math.round(from * step), end: Math.round(i * step) });
-      from = -1;
+/** 每 20 毫秒的音量。聲音一段一段加進來，加完就可以丟掉，不必整支留在記憶體。 */
+export class Loudness {
+  private readonly size: number;
+  private readonly levels: number[] = [];
+  private sum = 0;
+  private filled = 0;
+  private samples = 0;
+  private sorted: number[] | undefined;
+  constructor(private readonly rate = SPEECH_RATE) { this.size = Math.round(rate * 0.02); }
+
+  add(part: Int16Array): void {
+    this.sorted = undefined;
+    this.samples += part.length;
+    for (let i = 0; i < part.length; i++) {
+      this.sum += part[i] ** 2;
+      if (++this.filled < this.size) continue;
+      this.levels.push(10 * Math.log10(this.sum / this.size / 32768 ** 2 + 1e-10));
+      this.sum = this.filled = 0;
     }
   }
-  return out;
+  /** 加進來的聲音有多長。 */
+  get duration(): Micros { return (this.samples / this.rate) * 1e6; }
+
+  /**
+   * 找出安靜的段落。門檻依這段聲音自己的底噪和音量決定，
+   * 在吵的地方拍的影片也分得出有沒有人講話。
+   */
+  quiet(minimum: Micros): Quiet[] {
+    const { levels } = this;
+    if (!levels.length) return [];
+    const sorted = (this.sorted ??= [...levels].sort((a, b) => a - b));
+    const [floor, loud] = [sorted[Math.floor(sorted.length * 0.1)], sorted[Math.floor(sorted.length * 0.95)]];
+    // 幾乎沒有起伏：整段都很小聲才算安靜，否則是持續的聲音，不能當成沒人講話。
+    const threshold = loud - floor < 8 ? -50 : Math.max(-60, Math.min(floor + (loud - floor) * 0.3, loud - 12));
+    const step = (this.size / this.rate) * 1e6;
+    const out: Quiet[] = [];
+    let from = -1;
+    for (let i = 0; i <= levels.length; i++) {
+      const silent = i < levels.length && levels[i] < threshold;
+      if (silent && from < 0) from = i;
+      if (!silent && from >= 0) {
+        if ((i - from) * step >= minimum) out.push({ start: Math.round(from * step), end: Math.round(i * step) });
+        from = -1;
+      }
+    }
+    return out;
+  }
 }
 
 const STOP = /[。！？!?…]$/;

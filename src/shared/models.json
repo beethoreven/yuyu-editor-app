@@ -1,0 +1,29 @@
+[
+  {
+    "id": "breeze-25",
+    "name": "Breeze 25",
+    "note": "針對台灣國語調校，最準，比較慢",
+    "url": "https://huggingface.co/alan314159/Breeze-ASR-25-whispercpp/resolve/c7f120183c8e8ad932f315e04e3d0359d839702d/ggml-model-q5_k.bin",
+    "bytes": 1080732108,
+    "sha256": "8efbf0ce8a3f50fe332b7617da787fb81354b358c288b008d3bdef8359df64c6",
+    "prompt": ""
+  },
+  {
+    "id": "small",
+    "name": "Whisper 小",
+    "note": "快很多，一般說話夠用",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+    "bytes": 190085487,
+    "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    "prompt": "以下是台灣國語的字幕，使用繁體中文與標點符號。"
+  },
+  {
+    "id": "base",
+    "name": "Whisper 最小",
+    "note": "最快，錯字會比較多",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
+    "bytes": 59707625,
+    "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+    "prompt": "以下是台灣國語的字幕，使用繁體中文與標點符號。"
+  }
+]

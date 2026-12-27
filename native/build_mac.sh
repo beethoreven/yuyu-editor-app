@@ -17,6 +17,8 @@ for arch in x64 arm64; do
 done
 for job in $jobs; do wait "$job" || { tail -20 ../dist/native-*.log; exit 1; }; done
 for arch in x64 arm64; do
+  # 執行檔會公開，裡面不能有這台電腦的帳號名稱。
+  if LC_ALL=C grep -qaF "$HOME" "../dist/native-$arch/yuyu_speech"; then echo "$arch 裡有家目錄的路徑，刪掉 dist/native-$arch 再建一次"; exit 1; fi
   cp "../dist/native-$arch/yuyu_speech" "../build/native/yuyu_speech-$arch"
   # 只能依賴系統內建的函式庫，不然搬到別台就打不開。
   if otool -L "../build/native/yuyu_speech-$arch" | grep -q "@rpath\|/usr/local\|/opt/"; then echo "$arch 有外部依賴"; exit 1; fi

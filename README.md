@@ -82,10 +82,19 @@ Windows（64 位元，Windows 10 1903 以上）：
 ```bash
 npm run win
 ```
-Android（arm64，Android 10 以上，測試簽章）：
+Android（arm64，Android 10 以上，要先有正式版的簽章）：
 ```bash
 npm run apk
 ```
+Android 版用自己的簽章檔簽章。在 `android/key.properties`（不進版控）寫這四個欄位，`storeFile` 可以是絕對路徑，或相對於 `android/`：
+```properties
+storeFile=/path/to/yuyu-editor-release.jks
+storePassword=
+keyAlias=yuyu-editor
+keyPassword=
+```
+沒有這個檔案或少了欄位時會直接停下來，不會改用測試簽章。簽章檔要自己保管好：換了簽章檔，手機上要先移除舊版才能安裝，App 裡的影片會一起刪掉，所以要先把每支影片「整包備份」。
+
 Mac 版沒有 Apple 開發者簽章，第一次開啟要在「系統設定 → 隱私權與安全性」按「強制打開」。
 
 Windows 版也沒有簽章，執行安裝檔時如果跳出「Windows 已保護您的電腦」，按「其他資訊」再按「仍要執行」。
@@ -131,6 +140,15 @@ Then:
 ```bash
 npm start
 ```
-Tests: `npm test`. Mac installers: `npm run mac`. Windows installer (64-bit, Windows 10 1903+): `npm run win`. Android APK: `npm run apk`. Output goes to `release/`.
+Tests: `npm test`. Mac installers: `npm run mac`. Windows installer (64-bit, Windows 10 1903+): `npm run win`. Android APK (needs your own release signing): `npm run apk`. Output goes to `release/`.
+
+The Android build is signed with your own key. Put these four fields in `android/key.properties` (not tracked by git); `storeFile` is an absolute path, or relative to `android/`:
+```properties
+storeFile=/path/to/yuyu-editor-release.jks
+storePassword=
+keyAlias=yuyu-editor
+keyPassword=
+```
+The build stops if the file or a field is missing; it never falls back to the debug key. Keep the signing key safe: an app signed with a different key can only be installed after removing the old one, which also deletes the projects stored in the app, so back up every project first.
 
 The Windows installer is unsigned: if SmartScreen appears, choose More info, then Run anyway. Speech recognition picks an AVX2 or a basic build to match the CPU; without AVX2 it works but is much slower.

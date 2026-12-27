@@ -31,6 +31,8 @@ button:disabled { opacity: .35; cursor: default; }
 .notice { background: #4a2529; color: #ffd9da; padding: 12px 16px; border-radius: var(--r-m); }
 .field { width: 100%; padding: 13px 16px; border: 0; border-radius: var(--r-m); background: var(--raised); resize: none; font-size: 17px; user-select: text; -webkit-user-select: text; }
 .empty { padding: 40px; text-align: center; }
+/* 畫面出錯時的整頁說明。 */
+main.empty { min-height: 100%; display: grid; place-content: center; justify-items: center; gap: 14px; overflow-wrap: anywhere; } main.empty h1 { font-size: 24px; } main.empty .button { margin-top: 10px; }
 
 .home { height: 100%; overflow-y: auto; padding: 0 max(20px, var(--right)) 40px max(20px, var(--left)); }
 .home-top { padding: calc(var(--top) + 48px) 4px 20px; } .home-top h1 { font-size: 32px; } .home-top p { color: var(--accent); font-size: 15px; }
@@ -52,6 +54,8 @@ button:disabled { opacity: .35; cursor: default; }
 .dialog::backdrop { background: #0b0a0dbf; } .dialog-body { padding: 24px; display: grid; gap: 16px; } .dialog h2 { font-size: 21px; }
 .dialog form { display: grid; gap: 16px; } .dialog-body > p { color: var(--muted); }
 .progress { height: 12px; border-radius: 6px; background: var(--raised); overflow: hidden; } .progress i { display: block; height: 100%; border-radius: 6px; background: var(--accent); transition: width .2s linear; }
+/* 不知道做到哪裡時，來回移動表示還在做。 */
+.progress.unknown i { width: 30%; animation: sway 1.2s ease-in-out infinite alternate; } @keyframes sway { to { transform: translateX(233%); } }
 .finished { text-align: center; color: var(--accent) !important; } .path { word-break: break-all; }
 @keyframes rise { from { opacity: 0; transform: translateY(16px); } }
 
@@ -61,7 +65,7 @@ button:disabled { opacity: .35; cursor: default; }
 .screen { position: relative; grid-area: 1 / 1; background: #000; } .screen canvas { display: block; width: 100%; height: 100%; border-radius: 6px; touch-action: none; }
 .start { grid-area: 1 / 1; display: grid; justify-items: center; gap: 8px; padding: 36px 44px; border-radius: var(--r-l); background: var(--surface); color: var(--accent); transition: transform .15s; }
 .start b { font-weight: 400; font-size: 20px; color: var(--text); } .start span { color: var(--muted); font-size: 15px; }
-.missing { position: absolute; bottom: 16px; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 18px; border-radius: 28px; background: #4a2529; max-width: 94%; } .missing b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.missing { position: absolute; bottom: 16px; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 18px; border-radius: 28px; background: #4a2529; max-width: 94%; } .missing b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .missing b:last-child { padding: 5px 8px 5px 0; }
 .box { position: absolute; border: 2px solid var(--accent); border-radius: 6px; cursor: move; touch-action: none; }
 .corner { position: absolute; right: -24px; bottom: -24px; width: 48px; height: 48px; display: grid; place-items: center; cursor: nwse-resize; touch-action: none; }
 .corner::after { content: ''; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 3px solid var(--bg); }

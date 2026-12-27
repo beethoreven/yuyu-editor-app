@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FilesPlugin.class);
         registerPlugin(SpeechPlugin.class);
         registerPlugin(ClaudePlugin.class);
+        registerPlugin(WebViewPlugin.class);
         super.onCreate(savedInstanceState);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override

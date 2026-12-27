@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { toTaiwan } from '../src/core/chinese';
-import { type ClaudeReply, type CorrectionRequest, correctionRequest, proofread, readAdvice, splitWords } from '../src/core/correct';
-import { SPEECH_RATE, type Token, findQuiet, silentRanges, toCues } from '../src/core/speech';
+import { type ClaudeReply, CLAUDE_MODELS, proofread, readAdvice, splitWords } from '../src/core/correct';
+import { Loudness, SPEECH_RATE, type Token, silentRanges, toCues } from '../src/core/speech';
+
+const findQuiet = (samples: Int16Array, minimum: number) => { const all = new Loudness(SPEECH_RATE); all.add(samples); return all.quiet(minimum); };
 
 const say = (text: string, start: number, each = 200): Token[] => [...text].map((c, i) => ({ text: c, start: start + i * each, end: start + (i + 1) * each }));
 const texts = (t: Token[], q = [] as { start: number; end: number }[]) => toCues(t, q).map((c) => c.text);
@@ -85,14 +87,14 @@ describe('AI 校對', () => {
   });
   it('長影片分批，失敗的那批算沒校對到，並帶上前後文和常用詞', async () => {
     const all = Array.from({ length: 130 }, (_, i) => `第${i}句`);
-    const seen: CorrectionRequest[] = [];
+    const seen: { model: string; content: string }[] = [];
     const out = await proofread(all, '小魚、羽瑜', 'claude-opus-5-6', async (r) => {
       seen.push(r);
-      const asked = JSON.parse(r.messages[0].content).要校對的字幕 as { id: number; text: string }[];
+      const asked = JSON.parse(r.content).要校對的字幕 as { id: number; text: string }[];
       return seen.length === 2 ? reply([], 'refusal') : reply([{ id: asked[0].id, options: ['改'], reason: '' }]);
     });
     expect([[...out.advice.keys()], out.skipped]).toEqual([[0, 120], 60]);
-    const second = JSON.parse(seen[1].messages[0].content);
+    const second = JSON.parse(seen[1].content);
     expect([second.常用詞, second.前文.at(-1), second.後文[0]]).toEqual([['小魚', '羽瑜'], '第59句', '第120句']);
   });
   it('中途斷線，前面拿到的建議還在', async () => {
@@ -104,7 +106,27 @@ describe('AI 校對', () => {
     expect(splitWords('小魚，阿嬤, Uncle Bob、七星潭，，')).toEqual(['小魚', '阿嬤', 'Uncle Bob', '七星潭']);
     expect(splitWords(' ，')).toEqual([]);
   });
-  it('Haiku 不帶替補參數', () => {
-    expect(correctionRequest(['a'], { from: 0, to: 1 }, '', 'claude-haiku-5-5')).not.toHaveProperty('fallbacks');
+  it('取消時馬上停，已經拿到的建議留著，不算出錯', async () => {
+    const control = new AbortController();
+    let n = 0;
+    const out = await proofread(Array(130).fill('句'), '', 'claude-opus-5-6', async () => { if (n++) { control.abort(); return new Promise<never>(() => {}); } return reply([{ id: 3, options: ['改'], reason: '' }]); }, () => {}, control.signal);
+    expect([[...out.advice.keys()], out.skipped, out.error, n]).toEqual([[3], 70, undefined, 2]);
+    expect(await proofread(['句'], '', 'claude-opus-5-6', async () => { throw new Error('不該送出'); }, () => {}, control.signal)).toMatchObject({ skipped: 1 });
   });
+  it('長得不合理的改法不收，理由太長就截斷', () => {
+    const found = readAdvice(reply([{ id: 0, options: ['字'.repeat(24), '字'.repeat(23)], reason: '因'.repeat(100) }]), { from: 0, to: 1 }, ['句']);
+    expect(found!.get(0)).toEqual({ from: '句', options: ['字'.repeat(23)], reason: '因'.repeat(60) });
+  });
+  it('可以選的模型和原生層用同一份清單', () => {
+    expect(CLAUDE_MODELS.map((m) => m.id)).toContain('claude-opus-5-6');
+  });
+});
+
+it('聲音切成小段加進來，算出的安靜段落和一次給整段相同', () => {
+  const samples = Int16Array.from({ length: SPEECH_RATE * 4 }, (_, i) => (Math.floor(i / SPEECH_RATE) % 2 ? 0 : Math.sin(i / 5) * 8000));
+  const all = new Loudness();
+  for (let at = 0; at < samples.length; at += 777) all.add(samples.subarray(at, at + 777));
+  expect(all.quiet(300_000)).toEqual(findQuiet(samples, 300_000));
+  expect(all.quiet(300_000)).toHaveLength(2);
+  expect(all.duration).toBe(4_000_000);
 });

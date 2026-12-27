@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { Clip } from '../core/model';
-import { FILTERS } from '../engine/looks';
+import type { Clip, Project } from '../core/model';
+import { FILTERS, type Filter, filterOf, filterVersion } from '../engine/looks';
 import { useEditor } from './store';
+import { useThumb } from './thumbs';
 
 const [W, H] = [96, 96];
+/** 這個專案能用的濾鏡：內建的，加上這個專案自己匯入的。 */
+export const filtersFor = (p: Project): [id: string, filter: Filter][] =>
+  [...Object.entries(FILTERS), ...(p.luts ?? []).flatMap((l): [string, Filter][] => { const f = filterOf(l.id); return f ? [[l.id, f]] : []; })];
 /** 用片段的一格畫面做出每個濾鏡的縮圖，空字串是原圖。 */
 export function useFilterImages(clip: Clip | undefined): Record<string, string> {
   const e = useEditor();
@@ -11,7 +15,9 @@ export function useFilterImages(clip: Clip | undefined): Record<string, string> 
   const id = clip?.id;
   const media = clip && e.project.media[clip.mediaId];
   const second = clip ? (clip.freezeAt ?? (clip.in + clip.out) / 2) / 1e6 : 0;
-  const source = media && e.thumbs.image(media, second, true);
+  const source = useThumb(e.thumbs, media, second, true);
+  const { luts } = e.project;
+  const loaded = filterVersion();
   useEffect(() => {
     if (!source) return;
     let stop = false;
@@ -26,7 +32,7 @@ export function useFilterImages(clip: Clip | undefined): Record<string, string> 
       pen.drawImage(image, (W - image.width * k) / 2, (H - image.height * k) / 2, image.width * k, image.height * k);
       const base = pen.getImageData(0, 0, W, H);
       const made: Record<string, string> = { '': canvas.toDataURL('image/jpeg', 0.8) };
-      for (const [name, f] of Object.entries(FILTERS)) {
+      for (const [name, f] of filtersFor(e.project)) {
         const out = new ImageData(new Uint8ClampedArray(base.data), W, H);
         for (let i = 0; i < out.data.length; i += 4) {
           const c = f.apply([base.data[i] / 255, base.data[i + 1] / 255, base.data[i + 2] / 255]);
@@ -38,17 +44,16 @@ export function useFilterImages(clip: Clip | undefined): Record<string, string> 
       if (!stop) setUrls(made);
     })().catch(() => {});
     return () => { stop = true; };
-  }, [source, id, e.project.luts]);
+  }, [source, id, luts, loaded]);
   return urls;
 }
 
 export function FilterThumbs({ value, onChange }: { value: string | undefined; onChange(id: string | undefined): void }) {
   const e = useEditor();
   const urls = useFilterImages(e.clip);
-  const own = new Set(e.project.luts?.map((l) => l.id));
   return (
     <div className="filters" role="radiogroup" aria-label="濾鏡">
-      {[['', '原圖'], ...Object.entries(FILTERS).filter(([k]) => !k.startsWith('own-') || own.has(k)).map(([k, f]) => [k, f.name])].map(([key, name]) => (
+      {[['', '原圖'], ...filtersFor(e.project).map(([k, f]) => [k, f.name])].map(([key, name]) => (
         <button key={key} role="radio" aria-checked={(value ?? '') === key} className={(value ?? '') === key ? 'on' : ''} onClick={() => onChange(key || undefined)}>
           <i style={{ backgroundImage: urls[key] && `url(${urls[key]})` }} />{name}
         </button>

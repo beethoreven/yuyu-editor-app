@@ -1,5 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import { Autosaver } from '../core/autosave';
+import { Made } from '../core/made';
 import { History } from '../core/history';
 import type { Anchor, CaptionItem, CaptionTrack, Clip, Item, Media, Project } from '../core/model';
 import { linkedSound } from '../core/sound';
@@ -7,7 +8,9 @@ import { type Slot, layout, updateClip } from '../core/timeline';
 import { addCaptionTrack, arrange, captionTrackOf, captionTracks, captionsIn, isVisual, newCaptionTrack } from '../core/tracks';
 import { MediaPool } from '../engine/frames';
 import { Player } from '../engine/player';
+import type { FileWriter } from '../engine/exporter';
 import type { Platform } from '../platform/platform';
+import { Signal } from './signal';
 import { Thumbs } from './thumbs';
 
 /** points 是相對畫面的 0 到 1，width 相對畫面短邊。 */
@@ -21,6 +24,9 @@ export type PanelName =
 /** 聽寫、AI 校對、編修。 */
 export type CaptionStep = 'listen' | 'proofread' | 'edit';
 
+/** 輸出、聽寫這類要在對話框裡等的工作。 */
+export interface Task { kind: 'export' | 'recognize'; step: string; ratio: number; left?: number; cancel(): void }
+
 /** 一個開著的專案：內容、復原紀錄、選取、播放器和自動儲存。 */
 export class Editor {
   readonly history: History<Project>;
@@ -31,9 +37,22 @@ export class Editor {
   selection: Selection;
   panel: PanelName;
   dialog: DialogName;
-  message: { text: string; action?: { label: string; run(): void } } | undefined;
-  /** 背景處理，一次一件。 */
-  job: { title: string; ratio: number; cancel(): void } | undefined;
+  /** 畫面上方的提示，只有提示自己要看。 */
+  readonly message = new Signal<{ text: string; action?: { label: string; run(): void } } | undefined>(undefined);
+  /** 背景處理，一次一件。進度變得很頻繁，另外放在 progress。 */
+  job: { title: string; cancel(): void } | undefined;
+  readonly progress = new Signal(0);
+  /** 正在輸出或聽寫，關掉對話框也還在。 */
+  readonly task = new Signal<Task | undefined>(undefined);
+  /** 打開時就有封面了。 */
+  covered = false;
+  /** 關掉之後，晚到的結果不能再改專案，也不能再存檔。 */
+  closed = false;
+  /** 關掉之前要等它做完的事，例如正在收尾的錄音。 */
+  private waiting = new Set<Promise<unknown>>();
+  hold = <T>(p: Promise<T>): Promise<T> => { this.waiting.add(p); void p.finally(() => this.waiting.delete(p)).catch(() => {}); return p; };
+  /** 錄音中的話，停下來並把錄到的存好。 */
+  stopRecording: (() => void) | undefined;
   /** 塗鴉中的筆畫，和螢幕大小無關。 */
   doodle: { color: string; width: number; strokes: Stroke[] } = { color: '#ffb185', width: 0.015, strokes: [] };
   setDoodle = (change: Partial<Editor['doodle']>): void => { this.doodle = { ...this.doodle, ...change }; this.emit(); };
@@ -62,16 +81,21 @@ export class Editor {
   private listeners = new Set<() => void>();
   private messageTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(readonly id: string, project: Project, readonly platform: Platform) {
+  /** 做出不要了可以重做的檔案。先登記，之後沒有地方在用時才清得掉。 */
+  make = async (name: string, data: Blob): Promise<string> => { await (await this.made).add(name); return this.platform.store(this.id, name, data); };
+  makeSlowly = async (name: string): Promise<{ location: string; writer: FileWriter }> => { await (await this.made).add(name); return { location: `project:${name}`, writer: await this.platform.place(this.id, name) }; };
+
+  constructor(readonly id: string, project: Project, readonly platform: Platform, private readonly made: Made | Promise<Made> = Made.load(platform.folder(id))) {
     this.history = new History(arrange(captionTracks(project).length ? project : addCaptionTrack(project, newCaptionTrack('字幕 1'))));
     this.pool = new MediaPool((m: Media) => platform.open(id, m.location));
-    this.thumbs = new Thumbs(this.pool, () => this.emit());
+    this.thumbs = new Thumbs(this.pool);
     this.saver = new Autosaver(platform.folder(id), (e) => this.say(`沒有存成功：${(e as Error).message}`));
     this.history.subscribe(() => {
       const p = this.history.current;
       this.player?.setProject(p);
       this.saver.schedule(p);
-      if (this.selection && !this.find(this.selection)) this.select(undefined);
+      // 選到的東西不見了就取消選取。這裡是在通知途中，不能用 select：它會先收尾拖曳。
+      if (this.selection && !this.find(this.selection)) { this.selection = undefined; this.panel = undefined; }
       if (this.marked.size) this.marked = new Set(p.items.filter((i) => this.marked.has(i.id)).map((i) => i.id));
       this.emit();
     });
@@ -81,10 +105,12 @@ export class Editor {
 
   attach(canvas: HTMLCanvasElement): () => void {
     const player = new Player(canvas, this.pool, this.project, this.fail);
+    player.onPlaying = (on) => this.platform.awake(on, true);
+    const watch = this.platform.onBackground((hidden) => { player.setVisible(!hidden); if (hidden && this.platform.kind === 'android') player.pause(); });
     this.player = player;
     player.stage.onBroken = () => this.emit();
     this.emit();
-    return () => { player.dispose(); if (this.player === player) this.player = undefined; };
+    return () => { watch(); player.dispose(); if (this.player === player) this.player = undefined; };
   }
 
   private drag: { tag: string; base: Project; last: Project } | undefined;
@@ -93,6 +119,7 @@ export class Editor {
    * 拖過頭再拖回來才不會把經過的字幕弄丟。中途有別的改動進來（例如去背完成）就換新的起點。
    */
   edit = (change: (p: Project) => Project, tag?: string): void => {
+    if (this.closed) return;
     try {
       const same = tag && this.drag?.tag === tag && this.drag.last === this.project;
       const base = same ? this.drag!.base : this.project;
@@ -102,6 +129,8 @@ export class Editor {
       // 拖曳途中先不換軌道，放開才安排（見 settle），不然拖到一半東西會跳走。
       if (!tag || next.items.some((i) => isVisual(i) && !i.track)) next = arrange(next, base);
       this.drag = tag ? { tag, base, last: next } : undefined;
+      // 提示上的「復原」只退提示說的那一步，之後又改了別的就收掉。
+      if (this.message.value?.action && !same) this.hush();
       this.history.push(next, tag);
     } catch (e) { this.fail(e); }
   };
@@ -113,6 +142,7 @@ export class Editor {
   };
 
   select = (selection: Selection, panel?: PanelName): void => {
+    this.settle();
     this.selection = selection;
     if (this.item?.type === 'caption') this.groupId = captionTrackOf(this.project, this.item)?.id;
     this.panel = panel;
@@ -159,39 +189,67 @@ export class Editor {
     this.edit((p) => ({ ...p, items: p.items.map((i) => (i.id === id ? change(i) : i)) }), tag);
 
   /** 在背景跑一件費時的工作；使用者取消時安靜結束。 */
-  work = async (title: string, run: (progress: (r: number) => void, signal: AbortSignal) => Promise<void>): Promise<void> => {
-    if (this.job) { this.say('還有一件工作在處理，等它做完再試'); return; }
+  work = (title: string, run: (progress: (r: number) => void, signal: AbortSignal) => Promise<void>): Promise<void> => {
+    if (this.closed) return Promise.resolve();
+    if (this.job) { this.say('還有一件工作在處理，等它做完再試'); return Promise.resolve(); }
+    if (this.platform.kind === 'android') this.say('處理時可以繼續剪，但請不要離開 App，可能會中斷');
+    return this.hold(this.runJob(title, run));
+  };
+  private async runJob(title: string, run: Parameters<Editor['work']>[1]): Promise<void> {
     const control = new AbortController();
-    this.job = { title, ratio: 0, cancel: () => control.abort() };
+    this.job = { title, cancel: () => control.abort() };
+    this.progress.set(0);
     this.emit();
     this.platform.awake(true);
     let shown = 0;
     try {
-      await run((ratio) => { const now = performance.now(); if (this.job && now - shown > 150) { shown = now; this.job = { ...this.job, ratio }; this.emit(); } }, control.signal);
+      await run((ratio) => { const now = performance.now(); if (now - shown > 150) { shown = now; this.progress.set(ratio); } }, control.signal);
     } catch (e) { if (!control.signal.aborted) this.fail(e); } finally { this.platform.awake(false); this.job = undefined; this.emit(); }
-  };
+  }
 
   say = (text: string, action?: { label: string; run(): void }): void => {
+    if (this.closed) return;
     clearTimeout(this.messageTimer);
-    this.message = { text, action };
-    this.messageTimer = setTimeout(() => { this.message = undefined; this.emit(); }, action ? 8000 : 4000);
-    this.emit();
+    // 按一次就收掉，連按才不會多退一步。
+    this.message.set({ text, action: action && { label: action.label, run: () => { this.hush(); action.run(); } } });
+    this.messageTimer = setTimeout(this.hush, action ? 8000 : 4000);
   };
-  fail = (e: unknown): void => { console.error(e); this.say((e as Error)?.message ?? String(e)); };
+  private hush = (): void => { clearTimeout(this.messageTimer); this.message.set(undefined); };
+  fail = (e: unknown): void => {
+    console.error(e);
+    const text = (e as Error)?.message ?? String(e);
+    this.platform.log(text);
+    this.say(text);
+  };
+
+  /** 離開前要不要先問：回傳正在做的事，沒有就是 undefined。 */
+  get unfinished(): string | undefined {
+    return this.stopRecording ? '正在錄旁白' : this.task.value ? (this.task.value.kind === 'export' ? '影片還在輸出' : '字幕還在聽寫') : this.job?.title;
+  }
 
   /** 回傳 false 代表還有內容沒存成功。 */
   flush = (): Promise<boolean> => this.saver.flush();
-  discard = (): void => this.saver.stop();
-  async close(): Promise<void> {
+  /** 停下所有還在做的事，等它們真的結束再存最後一次。回傳 false 代表沒存成功，這時專案還開著。 */
+  async finish(): Promise<boolean> {
+    this.stopRecording?.();
     this.job?.cancel();
-    await this.flush();
-    clearTimeout(this.messageTimer);
+    this.task.value?.cancel();
+    while (this.waiting.size) await Promise.allSettled([...this.waiting]);
+    return this.flush();
+  }
+  /** 真的關掉。沒存成功的內容會放棄，所以要先 finish。 */
+  close(): void {
+    this.closed = true;
+    this.saver.stop();
+    this.hush();
     this.thumbs.dispose();
     this.pool.dispose();
   }
 
   subscribe = (l: () => void): (() => void) => { this.listeners.add(l); return () => this.listeners.delete(l); };
   snapshot = (): number => this.version;
+  /** 專案以外的東西變了（例如字型載好了），請畫面重畫一次。 */
+  touch = (): void => this.emit();
   private emit(): void { this.version++; for (const l of this.listeners) l(); }
 }
 

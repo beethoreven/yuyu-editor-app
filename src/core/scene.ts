@@ -26,7 +26,7 @@ export interface Scene {
     | { type: 'effect'; effect: EffectLayer } | { type: 'overlay'; layer: Layer } | { type: 'sticker'; sticker: StickerLayer } | { type: 'text'; text: TextLayer }
   )[];
 }
-export interface EffectLayer { id: string; strength: number; time: Micros; progress: number }
+export interface EffectLayer { id: string; strength: number; time: Micros }
 
 const ANCHORS: Record<Anchor, [number, number]> = {
   topleft: [0, 0], top: [0.5, 0], topright: [1, 0], left: [0, 0.5], center: [0.5, 0.5], right: [1, 0.5], bottomleft: [0, 1], bottom: [0.5, 1], bottomright: [1, 1],
@@ -65,14 +65,17 @@ export const LOOPS: Record<string, { name: string; apply(t: Transform, phase: nu
 
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
 
+/** 只認自己列的動畫，專案檔裡寫了別的名稱就當作沒有動畫。 */
+const pick = <T>(table: Record<string, T>, motion?: Motion): T | undefined => (motion && Object.hasOwn(table, motion.id) ? table[motion.id] : undefined);
+
 interface Moving { transform: Transform; keyframes: Clip['keyframes']; animateIn?: Motion; animateOut?: Motion; animateLoop?: Motion }
 function moving(v: Moving, time: Micros, duration: Micros): Transform {
   let t = transformAt(v.transform, v.keyframes, time);
-  const loop = v.animateLoop && LOOPS[v.animateLoop.id];
+  const loop = pick(LOOPS, v.animateLoop);
   if (loop) t = loop.apply(t, (time / v.animateLoop!.duration) % 1);
-  const enter = v.animateIn && MOTIONS[v.animateIn.id];
+  const enter = pick(MOTIONS, v.animateIn);
   if (enter && time < v.animateIn!.duration) t = enter.apply(t, 1 - easeOut(time / v.animateIn!.duration));
-  const leave = v.animateOut && MOTIONS[v.animateOut.id];
+  const leave = pick(MOTIONS, v.animateOut);
   const left = duration - time;
   if (leave && left < v.animateOut!.duration) t = leave.apply(t, 1 - easeOut(Math.max(0, left / v.animateOut!.duration)));
   return t;
@@ -104,7 +107,7 @@ export function sceneAt(p: Project, time: Micros): Scene {
   for (const item of shown.sort((a, b) => level(a) - level(b))) {
     const local = (end ? at : time) - item.start;
     switch (item.type) {
-      case 'effect': scene.above.push({ type: 'effect', effect: { id: item.effectId, strength: item.strength, time: local, progress: local / item.duration } }); break;
+      case 'effect': scene.above.push({ type: 'effect', effect: { id: item.effectId, strength: item.strength, time: local } }); break;
       case 'overlay': scene.above.push({ type: 'overlay', layer: overlay(item, local) }); break;
       case 'sticker': scene.above.push({ type: 'sticker', sticker: sticker(item, local) }); break;
       case 'text': scene.above.push({ type: 'text', text: words(item, local) }); break;

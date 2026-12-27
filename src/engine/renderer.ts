@@ -4,7 +4,7 @@ import { type Face, MAX_FACES, warps } from '../core/face';
 import type { Adjust, Cutout, Project, Transform } from '../core/model';
 import { type EffectLayer, type Layer, type Scene, placedText } from '../core/scene';
 import type { Picture } from './frames';
-import { EFFECTS, FILTERS, LUT_SIZE, bakeLut } from './looks';
+import { LUT_SIZE, bakeLut, effectOf, filterOf } from './looks';
 import { STICKER_SIZE, type StickerFrame } from './stickers';
 import { drawText } from './text';
 
@@ -198,13 +198,32 @@ export class Renderer {
   private targets: Target[] = [];
   private tick = 0;
   private faces = new Map<string, Face[]>();
+  private lost = false;
+  /** 顯示晶片重設後畫布又能用了，要重畫一次。 */
+  onRestored: () => void = () => {};
+  /** 顯示晶片曾經重設過。畫到一半的內容可能已經是黑的，輸出時不能當作沒事。 */
+  get wasLost(): boolean { return this.lost || this.gl.isContextLost(); }
 
   constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' }) as WebGL2RenderingContext | null;
     if (!gl) throw new Error('這台裝置不支援 WebGL2');
     this.gl = gl;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    canvas.addEventListener('webglcontextlost', this.onLost);
+    canvas.addEventListener('webglcontextrestored', this.rebuild);
   }
+  // 不擋下預設動作的話，瀏覽器不會把畫布還回來。
+  private onLost = (e: Event): void => { e.preventDefault(); this.lost = true; };
+  /** 舊的程式、貼圖和畫布都跟著顯示晶片一起不見了，全部忘掉，用到時會重新建立。 */
+  private rebuild = (): void => {
+    this.programs.clear();
+    this.uploads.clear();
+    this.luts.clear();
+    this.targets = [];
+    this.empty = undefined;
+    this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
+    this.onRestored();
+  };
 
   resize(width: number, height: number): void {
     if (this.canvas.width === width && this.canvas.height === height) return;
@@ -214,9 +233,47 @@ export class Renderer {
     this.targets = [];
   }
 
-  draw(project: Project, scene: Scene, pictures: Map<string, Picture | undefined>, stickers: Map<string, StickerFrame | undefined> = new Map(), faces: Map<string, Face[]> = new Map()): void {
-    this.faces = faces;
+  /** 畫到畫布上。顯示晶片重設期間什麼都不做，恢復後會通知重畫。 */
+  draw(...what: Parameters<Renderer['compose']>): void {
     const { gl } = this;
+    this.steady(() => {
+      const main = this.compose(...what);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.disable(gl.BLEND);
+      const copy = this.use('copy', FULL_VERTEX, COPY);
+      this.bind(copy, 'image', main.texture, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      this.sweep();
+    });
+  }
+  /** 合成同樣的畫面，但不動畫布，直接拿像素。 */
+  capture(...what: Parameters<Renderer['compose']>): ImageData | undefined {
+    const { gl } = this;
+    return this.steady(() => {
+      const { buffer, width, height } = this.compose(...what);
+      const raw = new Uint8Array(width * height * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+      this.sweep();
+      // WebGL 的第一列是最下面那一列。
+      const out = new ImageData(width, height);
+      for (let y = 0; y < height; y++) out.data.set(raw.subarray((height - 1 - y) * width * 4, (height - y) * width * 4), y * width * 4);
+      return out;
+    });
+  }
+  private steady<T>(job: () => T): T | undefined {
+    if (this.gl.isContextLost()) return undefined;
+    try {
+      const made = job();
+      return this.gl.isContextLost() ? undefined : made;
+    } catch (e) { if (this.gl.isContextLost()) return undefined; throw e; }
+  }
+
+  private compose(
+    project: Project, scene: Scene, pictures: Map<string, Picture | undefined>, stickers: Map<string, StickerFrame | undefined> = new Map(), faces: Map<string, Face[]> = new Map(),
+  ): Target {
+    this.faces = faces;
     this.tick++;
     let main = this.target(0);
     this.clear(main, '#000000');
@@ -246,13 +303,7 @@ export class Renderer {
         if (picture) this.quad(item.text.key, picture.canvas, picture.stamp, picture.canvas.width, picture.canvas.height, placedText(item.text, picture, this.canvas), main);
       }
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.disable(gl.BLEND);
-    const copy = this.use('copy', FULL_VERTEX, COPY);
-    this.bind(copy, 'image', main.texture, 0);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    this.sweep();
+    return main;
   }
 
   private drawBase(p: Project, layer: Layer, pictures: Map<string, Picture | undefined>, out: Target): void {
@@ -314,7 +365,7 @@ export class Renderer {
     gl.uniform1f(p.at('opacity'), t.opacity);
     for (const name of ADJUST) gl.uniform1f(p.at(name), layer?.clip.adjust[name] ?? 0);
     const filter = layer?.clip.filter;
-    gl.uniform1f(p.at('lutStrength'), filter && FILTERS[filter.id] ? filter.strength : 0);
+    gl.uniform1f(p.at('lutStrength'), filter && filterOf(filter.id) ? filter.strength : 0);
     const cut = extra.matte && layer?.clip.cutout;
     gl.uniform1i(p.at('cutout'), cut ? CUTOUTS.indexOf(cut.mode) + 1 : 0);
     if (cut) {
@@ -403,7 +454,7 @@ export class Renderer {
 
   private effect(e: EffectLayer, from: Target, out: Target): void {
     const { gl } = this;
-    const spec = EFFECTS[e.id];
+    const spec = effectOf(e.id);
     const p = spec
       ? this.use(`effect:${e.id}`, FULL_VERTEX, `${HEAD}
         uniform sampler2D image; uniform float strength, time, ratio; in vec2 uv; out vec4 color;
@@ -487,7 +538,8 @@ export class Renderer {
 
   private lut(id: string | undefined): WebGLTexture {
     const { gl } = this;
-    const key = id && FILTERS[id] ? id : '';
+    const filter = filterOf(id);
+    const key = filter ? id! : '';
     let texture = this.luts.get(key);
     if (!texture) {
       texture = gl.createTexture()!;
@@ -496,7 +548,7 @@ export class Renderer {
       for (const f of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, f, gl.LINEAR);
       // 這個設定開著時，3D 貼圖會上傳失敗而變成全黑。
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      const data = bakeLut(key ? FILTERS[key].apply : (c) => c);
+      const data = bakeLut(filter ? filter.apply : (c) => c);
       gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
       this.luts.set(key, texture);
     }
@@ -539,7 +591,12 @@ export class Renderer {
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
   }
 
-  dispose(): void { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  dispose(): void {
+    // 接下來是自己放掉的，不用等它恢復。
+    this.canvas.removeEventListener('webglcontextlost', this.onLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.rebuild);
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
 }
 
 /** 需要額外圖片的轉場無法單獨使用，不列出來。 */

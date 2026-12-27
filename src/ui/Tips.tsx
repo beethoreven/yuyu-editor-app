@@ -35,7 +35,9 @@ export function Tips() {
     addEventListener('pointermove', move, how);
     // 按下去之後就不再擋著，移開再回來才會重新出現。
     addEventListener('pointerdown', () => { const el = on; hide(); on = el; }, how);
-    for (const type of ['scroll', 'keydown', 'blur']) addEventListener(type, leave, how);
+    for (const type of ['keydown', 'blur']) addEventListener(type, leave, how);
+    // 播放時時間軸一直在捲，只有按鈕自己跟著捲走才收。
+    addEventListener('scroll', (x) => { if (on && (x.target as Node).contains(on)) hide(); }, how);
     document.documentElement.addEventListener('pointerleave', leave, { signal: stop.signal });
     return () => { hide(); stop.abort(); };
   }, []);

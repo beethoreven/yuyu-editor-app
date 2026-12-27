@@ -1,6 +1,6 @@
 import {
   AudioLines, Brush, Crosshair, Diamond, ImageUp, PersonStanding, ScanFace, UserRound, Image, Mic, Smile, SwatchBook, VolumeOff,
-  ArrowLeftToLine, ArrowRightToLine, Captions, ClipboardPaste, Copy, FlipHorizontal2, Gauge, ImagePlus, Layers, LayoutGrid, type LucideIcon, MoreHorizontal, Move, Music2, Palette, PauseCircle, Ratio,
+  ArrowLeftToLine, ArrowRightToLine, Captions, ClipboardPaste, Copy, FlipHorizontal2, Gauge, Layers, LayoutGrid, type LucideIcon, MoreHorizontal, Move, Music2, Palette, PauseCircle, Ratio,
   Rewind, RotateCw, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Undo, Volume2, Wand2, X,
 } from 'lucide-react';
 import { defaultTransform } from '../core/model';
@@ -99,7 +99,7 @@ export function Toolbar() {
   const empty = !e.project.clips.length;
   const extra = tools.some((t) => !t.primary);
   const button = (t: Tool) => (
-    <button key={t.name} data-tip={t.tip} className={`tool${t.panel && t.panel === e.panel ? ' on' : ''}${t.danger ? ' danger' : ''}${t.primary ? '' : ' extra'}`} disabled={empty && t.icon !== ImagePlus} onClick={() => t.run(e)}>
+    <button key={t.name} data-tip={t.tip} className={`tool${t.panel && t.panel === e.panel ? ' on' : ''}${t.danger ? ' danger' : ''}${t.primary ? '' : ' extra'}`} disabled={empty} onClick={() => t.run(e)}>
       <t.icon size={23} strokeWidth={1.8} /><span>{t.name}</span>
     </button>
   );

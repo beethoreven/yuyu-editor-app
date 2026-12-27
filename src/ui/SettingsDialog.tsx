@@ -27,7 +27,7 @@ export function SettingsDialog({ platform, onClose }: { platform: Platform; onCl
   const [model, setModel] = useState(() => readSettings().claudeModel);
   const [hasKey, setHasKey] = useState<boolean>();
   const [error, setError] = useState<string>();
-  useEffect(() => { void platform.claude.hasKey().then(setHasKey); }, [platform]);
+  useEffect(() => { void platform.claude.hasKey().then(setHasKey, (e: Error) => setError(e.message)); }, [platform]);
   const forget = async () => {
     try { await platform.claude.setKey(''); setHasKey(false); setError(undefined); } catch (e) { setError((e as Error).message); }
   };
@@ -43,6 +43,11 @@ export function SettingsDialog({ platform, onClose }: { platform: Platform; onCl
           ? <div className="line-between"><span>金鑰已經存好</span><button className="button small" onClick={() => void forget()}>移除</button></div>
           : <KeyForm platform={platform} onSaved={() => setHasKey(true)} />}
         <Chips label="Claude 模型" value={model} options={CLAUDE_MODELS.map((m) => ({ value: m.id, name: `${m.name}（${m.note}）` }))} onChange={(id) => { setModel(id); saveSettings({ claudeModel: id }); }} />
+      </section>
+      <section className="setting">
+        <h3>版本</h3>
+        <div className="line-between"><span>{__VERSION__}</span><span className="row">{platform.openLog && <button className="button small" onClick={() => platform.openLog!()}>錯誤紀錄</button>}<button className="button small" onClick={() => platform.openReleases()}>看新版本</button></span></div>
+        <p className="note">「看新版本」會用瀏覽器打開下載頁，App 自己不會連線。</p>
       </section>
       <div className="row end"><button className="button" onClick={() => setPage('credits')}>授權資訊</button><button className="button primary" onClick={onClose}>完成</button></div>
     </Dialog>

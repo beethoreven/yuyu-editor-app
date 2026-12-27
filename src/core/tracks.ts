@@ -7,8 +7,23 @@ export const MAX_CAPTION_TRACKS = 3;
 export type VisualItem = Exclude<Item, { type: 'music' | 'voice' }>;
 export const isVisual = (i: Item): i is VisualItem => i.type !== 'music' && i.type !== 'voice';
 export const captionTracks = (p: Project): CaptionTrack[] => p.tracks.filter((t): t is CaptionTrack => t.kind === 'caption');
-export const captionsIn = (p: Project, track: string): CaptionItem[] =>
-  p.items.filter((i): i is CaptionItem => i.type === 'caption' && captionTrackOf(p, i)?.id === track).sort((a, b) => a.start - b.start);
+/** 一次重畫會問好幾遍，同一份專案只算一次；專案不會就地修改，所以不會過期。 */
+const sorted = new WeakMap<Project, Map<string, CaptionItem[]>>();
+export function captionsIn(p: Project, track: string): CaptionItem[] {
+  let groups = sorted.get(p);
+  if (!groups) {
+    groups = new Map();
+    for (const i of p.items) {
+      const id = i.type === 'caption' ? captionTrackOf(p, i)?.id : undefined;
+      if (!id) continue;
+      const list = groups.get(id);
+      if (list) list.push(i as CaptionItem); else groups.set(id, [i as CaptionItem]);
+    }
+    for (const list of groups.values()) list.sort((a, b) => a.start - b.start);
+    sorted.set(p, groups);
+  }
+  return [...(groups.get(track) ?? [])];
+}
 export const captionTrackOf = (p: Project, i: CaptionItem): CaptionTrack | undefined => {
   const all = captionTracks(p);
   return all.find((t) => t.id === i.track) ?? all[0];

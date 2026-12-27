@@ -1,13 +1,13 @@
-import { AudioBufferSink, AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, VideoSampleSink } from 'mediabunny';
-import type * as Ort from 'onnxruntime-web/webgpu';
+import { AudioBufferSink, AudioBufferSource, CanvasSource, VideoSampleSink } from 'mediabunny';
 import model from '../assets/models/realesr_x2.onnx?url';
 import wasm from '../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
 import { type Media, type Micros, SECOND } from '../core/model';
 import type { MediaPool } from './frames';
+import { Model } from './models';
+import { type Place, writeMovie } from './movie';
 
 const INPUT = 720;
 const OUTPUT = 1080;
-let loading: Promise<{ ort: typeof Ort; session: Ort.InferenceSession }> | undefined;
 
 /** 只有 GPU 跑得動；用 CPU 一格要等很久，不如直接說不支援。 */
 async function load() {
@@ -21,11 +21,13 @@ async function load() {
   return { ort, session: await ort.InferenceSession.create(model, { executionProviders: ['webgpu'] }) };
 }
 
-/** 去雜訊、補清晰度，輸出一支新的影片，聲音照舊。 */
-export async function enhance(pool: MediaPool, media: Media, from: Micros, to: Micros, onProgress: (ratio: number) => void, signal: AbortSignal): Promise<Blob> {
-  loading ??= load();
-  const { ort, session } = await loading.catch((e) => { loading = undefined; throw e; });
-  const { video, audio, offset } = await pool.video(media);
+const restorer = new Model(load, ({ session }) => session.release());
+
+/** 去雜訊、補清晰度，輸出一支新的影片，聲音照舊。回傳寫好的影片在哪裡。 */
+export const enhance = (
+  pool: MediaPool, media: Media, from: Micros, to: Micros, place: Place, onProgress: (ratio: number) => void, signal: AbortSignal,
+): Promise<string> => restorer.use(({ ort, session }) => pool.use(media, async ({ video, audio, offset }) => {
+  signal.throwIfAborted();
   if (!video) throw new Error('這段沒有畫面');
   const even = (n: number) => Math.round(n / 2) * 2;
   const short = Math.min(media.width, media.height);
@@ -35,11 +37,8 @@ export async function enhance(pool: MediaPool, media: Media, from: Micros, to: M
   const pen = input.getContext('2d', { willReadFrequently: true })!;
   const ink = big.getContext('2d')!;
   const last = out.getContext('2d')!;
-  const file = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() });
   const track = new CanvasSource(out, { codec: 'avc', bitrate: 16e6, keyFrameInterval: 1 });
-  file.addVideoTrack(track);
   const sound = audio && await audio.canDecode() ? new AudioBufferSource({ codec: 'aac', bitrate: 192000 }) : undefined;
-  if (sound) file.addAudioTrack(sound);
   const [a, b] = [offset + from / SECOND, offset + to / SECOND];
   const pixels = new Float32Array(w * h * 3);
   const shown = new ImageData(w * 2, h * 2);
@@ -76,10 +75,16 @@ export async function enhance(pool: MediaPool, media: Media, from: Micros, to: M
     for await (const { buffer } of new AudioBufferSink(audio).buffers(a, b)) { signal.throwIfAborted(); await sound.add(buffer); }
     sound.close();
   };
-  try {
+  const { location, writer } = await place('mp4');
+  await writeMovie(writer, signal, async (file) => {
+    file.addVideoTrack(track);
+    if (sound) file.addAudioTrack(sound);
     await file.start();
     await Promise.all([pictures(), sounds()]);
-    await file.finalize();
-    return new Blob([file.target.buffer!], { type: 'video/mp4' });
-  } catch (e) { await file.cancel().catch(() => {}); throw e; }
-}
+  });
+  return location;
+})).catch((e) => {
+  // 可能是顯示晶片重設，載入好的模型就不能用了；下次重新載入。
+  if (!signal.aborted) restorer.release();
+  throw e;
+});

@@ -20,24 +20,25 @@ export async function findFaces(pool: MediaPool, media: Media, from: Micros, to:
     const ratio = canvas.width / canvas.height;
     if (still) {
       pen.drawImage(await pool.image(media), 0, 0, canvas.width, canvas.height);
-      return { from, to, frames: [{ time: 0, faces: finder.detect(canvas).faceLandmarks.map((p) => toFace(p, ratio)) }] };
+      return { frames: [{ time: 0, faces: finder.detect(canvas).faceLandmarks.map((p) => toFace(p, ratio)) }] };
     }
-    const { video, offset } = await pool.video(media);
-    if (!video) throw new Error('這段沒有畫面');
-    const frames: FaceTrack['frames'] = [];
-    const [a, b] = [offset + from / SECOND, offset + to / SECOND];
-    let last = -1;
-    for await (const sample of new VideoSampleSink(video).samples(a, b)) {
-      try {
-        signal.throwIfAborted();
-        if (last >= 0 && sample.timestamp - last < 1 / 32) continue;
-        last = sample.timestamp;
-        sample.drawWithFit(pen, { fit: 'fill' });
-        const found = finder.detectForVideo(canvas, sample.timestamp * 1000);
-        frames.push({ time: Math.round((sample.timestamp - offset) * SECOND), faces: found.faceLandmarks.map((p) => toFace(p, ratio)) });
-        onProgress(Math.min(1, Math.max(0, (sample.timestamp - a) / (b - a))));
-      } finally { sample.close(); }
-    }
-    return steady({ from, to, frames });
+    return await pool.use(media, async ({ video, offset }) => {
+      if (!video) throw new Error('這段沒有畫面');
+      const frames: FaceTrack['frames'] = [];
+      const [a, b] = [offset + from / SECOND, offset + to / SECOND];
+      let last = -1;
+      for await (const sample of new VideoSampleSink(video).samples(a, b)) {
+        try {
+          signal.throwIfAborted();
+          if (last >= 0 && sample.timestamp - last < 1 / 32) continue;
+          last = sample.timestamp;
+          sample.drawWithFit(pen, { fit: 'fill' });
+          const found = finder.detectForVideo(canvas, sample.timestamp * 1000);
+          frames.push({ time: Math.round((sample.timestamp - offset) * SECOND), faces: found.faceLandmarks.map((p) => toFace(p, ratio)) });
+          onProgress(Math.min(1, Math.max(0, (sample.timestamp - a) / (b - a))));
+        } finally { sample.close(); }
+      }
+      return steady({ frames });
+    });
   } finally { finder.close(); }
 }
