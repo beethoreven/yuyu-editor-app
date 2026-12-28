@@ -3,6 +3,8 @@ import { type Server, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+// 第一次載入這個套件，在剛裝好或很忙的電腦上要好幾秒。先載入，才不會算進案例的時間。
+import '@anthropic-ai/sdk';
 // @ts-expect-error 主程序是純 JavaScript
 import { askClaude, createClaude, requestOf } from '../electron/claude.mjs';
 
