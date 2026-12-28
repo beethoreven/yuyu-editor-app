@@ -125,7 +125,8 @@ export async function start({
   webContents.on('will-navigate', (e) => { if (e.url !== HOME) e.preventDefault(); });
   webContents.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) void release(); });
   // 視窗一直全速執行（見 backgroundThrottling），縮小時由頁面自己決定少做什麼。
-  for (const [event, hidden] of [['minimize', true], ['hide', true], ['restore', false], ['show', false]]) win.on(event, () => send('yuyu-editor:hidden', hidden));
+  // Mac 的視窗被別的視窗蓋住時也會送出 hide，露出來卻不一定有 show，所以每次都直接看現在是不是縮到最小。
+  for (const event of ['minimize', 'restore', 'maximize', 'hide', 'show', 'focus']) win.on(event, () => send('yuyu-editor:hidden', win.isMinimized()));
 
   // 關視窗前讓介面把還在做的事停好、最後的改動存完；有事沒做完或存不了時先問過使用者。
   let closing = false;
